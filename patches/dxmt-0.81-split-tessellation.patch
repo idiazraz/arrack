@@ -1,0 +1,961 @@
+diff --git a/src/airconv/airconv_public.h b/src/airconv/airconv_public.h
+index 9c4b6f3..ac64f2f 100644
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -99,6 +99,12 @@ struct MTL_PIXEL_SHADER_REFLECTION {
+   uint32_t HasCoverageOutput;
+ };
+ 
++/** a constant that decides how often a loop runs */
++struct MTL_SHADER_LOOP_CONSTANT {
++  uint32_t SM50BindingSlot;
++  uint32_t ByteOffset;
++};
++
+ struct MTL_SHADER_REFLECTION {
+   uint32_t ConstanttBufferTableBindIndex;
+   uint32_t ArgumentBufferBindIndex;
+@@ -123,6 +129,9 @@ struct MTL_SHADER_REFLECTION {
+   uint32_t NumOutputElement;
+   uint32_t ThreadsPerPatch;
+   uint32_t ArgumentTableQwords;
++  /** not set by SM50Initialize */
++  uint32_t NumLoopConstants;
++  const struct MTL_SHADER_LOOP_CONSTANT *LoopConstants;
+ };
+ 
+ #if defined(__LP64__) || defined(_WIN64)
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index d2ef5d4..9c539b8 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -31,6 +31,7 @@
+ #include "d3d11_device.hpp"
+ #include "d3d11_pipeline.hpp"
+ #include "d3d11_query.hpp"
++#include "d3d11_trace.hpp"
+ #include "dxmt_buffer.hpp"
+ #include "dxmt_context.hpp"
+ #include "dxmt_format.hpp"
+@@ -834,6 +835,11 @@ public:
+       return;
+ 
+     auto color = std::array<float, 4>({Color[0], Color[1], Color[2], Color[3]});
++    if (FrameTrace::on()) {
++      FrameTrace::log("clearview %p color %g %g %g %g\n", pView, Color[0], Color[1], Color[2], Color[3]);
++      for (unsigned i = 0; i < NumRects; i++)
++        FrameTrace::log("  rect %ld %ld %ld %ld\n", pRect[i].left, pRect[i].top, pRect[i].right, pRect[i].bottom);
++    }
+ 
+     while (auto expected = com_cast<ID3D11RenderTargetView>(pView)) {
+       auto rtv = static_cast<D3D11RenderTargetView *>(expected.ptr());
+@@ -862,8 +868,9 @@ public:
+         auto rect = pRect[i];
+         uint32_t rect_offset_x = std::max(rect.left, (LONG)0);
+         uint32_t rect_offset_y = std::max(rect.top, (LONG)0);
+-        int32_t rect_width = rect.right - rect_offset_x;
+-        int32_t rect_height = rect.bottom - rect_offset_y;
++        // Metal requires the scissor rect to be inside the render target
++        int32_t rect_width = std::min<int64_t>(rect.right, rtv->description().Width) - (int64_t)rect_offset_x;
++        int32_t rect_height = std::min<int64_t>(rect.bottom, rtv->description().Height) - (int64_t)rect_offset_y;
+         if (rect_height <= 0 || rect_width <= 0)
+           continue;
+         EmitOP([=, array_length = rtv->description().RenderTargetArrayLength](ArgumentEncodingContext &enc) {
+@@ -903,8 +910,9 @@ public:
+         auto rect = pRect[i];
+         uint32_t rect_offset_x = std::max(rect.left, (LONG)0);
+         uint32_t rect_offset_y = std::max(rect.top, (LONG)0);
+-        int32_t rect_width = rect.right - rect_offset_x;
+-        int32_t rect_height = rect.bottom - rect_offset_y;
++        // Metal requires the scissor rect to be inside the render target
++        int32_t rect_width = std::min<int64_t>(rect.right, dsv->description().Width) - (int64_t)rect_offset_x;
++        int32_t rect_height = std::min<int64_t>(rect.bottom, dsv->description().Height) - (int64_t)rect_offset_y;
+         if (rect_height <= 0 || rect_width <= 0)
+           continue;
+         EmitOP([=, depth = color[0]](ArgumentEncodingContext &enc) {
+@@ -1134,6 +1142,11 @@ public:
+     default:
+       if (Src.Dimension == D3D11_RESOURCE_DIMENSION_BUFFER)
+         return;
++      if (FrameTrace::on())
++        FrameTrace::log("copy tex %p sub %u at %u %u from tex %p sub %u box %d %d %d %d\n",
++                        GetTexture(pDstResource).ptr(), DstSubresource, DstX, DstY, GetTexture(pSrcResource).ptr(),
++                        SrcSubresource, pSrcBox ? (int)pSrcBox->left : -1, pSrcBox ? (int)pSrcBox->top : -1,
++                        pSrcBox ? (int)pSrcBox->right : -1, pSrcBox ? (int)pSrcBox->bottom : -1);
+       CopyTexture(TextureCopyCommand(Dst, DstSubresource, DstX, DstY, DstZ, Src, SrcSubresource, pSrcBox));
+       break;
+     }
+@@ -1453,42 +1466,75 @@ public:
+     });
+   }
+ 
++  // Some GPUs limit how many object threadgroups one mesh draw may have. Larger draws are split by
++  // instance, and by patch when a single instance is too large. This is the most pieces that can
++  // take; the real number is known when encoding.
++  static uint64_t
++  MaxTessellationPieces(uint64_t PatchCount, uint64_t InstanceCount, uint64_t Limit) {
++    if (!PatchCount || !InstanceCount)
++      return 0;
++    if (PatchCount > Limit)
++      return InstanceCount * ((PatchCount - 1) / Limit + 1);
++    return (InstanceCount - 1) / (Limit / PatchCount) + 1;
++  }
++
++  // Calls fn(piece, first patch, patches, first instance, instances, groups per instance).
++  template <typename Fn>
++  static void
++  SplitTessellationDraw(uint32_t PatchCount, uint32_t InstanceCount, uint32_t PatchPerGroup, uint64_t Limit, Fn &&fn) {
++    uint32_t groups = (PatchCount - 1) / PatchPerGroup + 1;
++    uint32_t piece = 0;
++    if (groups > Limit) {
++      uint32_t patches = (uint32_t)Limit * PatchPerGroup;
++      for (uint32_t i = 0; i < InstanceCount; i++)
++        for (uint32_t p = 0; p < PatchCount; p += patches) {
++          uint32_t n = std::min(patches, PatchCount - p);
++          fn(piece++, p, n, i, 1u, (n - 1) / PatchPerGroup + 1);
++        }
++      return;
++    }
++    uint32_t instances = (uint32_t)std::min<uint64_t>(Limit / groups, InstanceCount);
++    for (uint32_t i = 0; i < InstanceCount; i += instances)
++      fn(piece++, 0u, PatchCount, i, std::min(instances, InstanceCount - i), groups);
++  }
++
+   void
+   TessellationDraw(
+       UINT NumControlPoint, UINT VertexCountPerInstance, UINT InstanceCount, UINT StartVertexLocation,
+       UINT StartInstanceLocation
+   ) {
+-    auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_ARGUMENTS), 32);
++    constexpr size_t stride = 32;
++    static_assert(sizeof(DXMT_DRAW_ARGUMENTS) <= stride);
++    auto PatchCountPerInstance = VertexCountPerInstance / NumControlPoint;
+     auto max_object_threadgroups = max_object_threadgroups_;
++    auto pieces = MaxTessellationPieces(PatchCountPerInstance, InstanceCount, max_object_threadgroups);
++    if (!pieces)
++      return;
++    auto draw_arguments_offset = PreAllocateArgumentBuffer(stride * pieces, 32);
+     EmitOP([=](ArgumentEncodingContext &enc) {
+-      DXMT_DRAW_ARGUMENTS *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_ARGUMENTS>(draw_arguments_offset);
+-      draw_argument->StartVertex = StartVertexLocation;
+-      draw_argument->VertexCount = VertexCountPerInstance;
+-      draw_argument->InstanceCount = InstanceCount;
+-      draw_argument->StartInstance = StartInstanceLocation;
+-
+-      auto PatchCountPerInstance = VertexCountPerInstance / NumControlPoint;
+-      auto PatchPerGroup = 32 / enc.tess_threads_per_patch;
+       auto ThreadsPerPatch = enc.tess_threads_per_patch;
+-      auto PatchPerObjectInstance = (PatchCountPerInstance - 1) / PatchPerGroup + 1;
+-
+-      if (PatchPerObjectInstance * InstanceCount > max_object_threadgroups) {
+-        WARN(
+-            "Omitted mesh draw (TS) because of too many object threadgroups (", PatchPerObjectInstance, "x",
+-            InstanceCount, ")"
+-        );
+-        return;
+-      }
+-
++      auto PatchPerGroup = 32 / ThreadsPerPatch;
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+-      auto &cmd = enc.encodeRenderCommand<wmtcmd_render_dxmt_tessellation_mesh_draw>();
+-      cmd.type = WMTRenderCommandDXMTTessellationMeshDraw;
+-      cmd.draw_arguments_offset = enc.getFinalArgumentBufferOffset(draw_arguments_offset);
+-      cmd.instance_count = InstanceCount;
+-      cmd.threads_per_patch = ThreadsPerPatch;
+-      cmd.patch_per_group = PatchPerGroup;
+-      cmd.patch_per_mesh_instance = PatchPerObjectInstance;
++      SplitTessellationDraw(
++          PatchCountPerInstance, InstanceCount, PatchPerGroup, max_object_threadgroups,
++          [&](uint32_t piece, uint32_t patch, uint32_t patches, uint32_t instance, uint32_t instances, uint32_t groups) {
++            auto offset = draw_arguments_offset + piece * stride;
++            auto *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_ARGUMENTS>(offset);
++            draw_argument->StartVertex = StartVertexLocation + patch * NumControlPoint;
++            draw_argument->VertexCount =
++                patches == PatchCountPerInstance ? VertexCountPerInstance : patches * NumControlPoint;
++            draw_argument->InstanceCount = instances;
++            draw_argument->StartInstance = StartInstanceLocation + instance;
++            auto &cmd = enc.encodeRenderCommand<wmtcmd_render_dxmt_tessellation_mesh_draw>();
++            cmd.type = WMTRenderCommandDXMTTessellationMeshDraw;
++            cmd.draw_arguments_offset = enc.getFinalArgumentBufferOffset(offset);
++            cmd.instance_count = instances;
++            cmd.threads_per_patch = ThreadsPerPatch;
++            cmd.patch_per_group = PatchPerGroup;
++            cmd.patch_per_mesh_instance = groups;
++          }
++      );
+     });
+   }
+ 
+@@ -1497,42 +1543,45 @@ public:
+       UINT NumControlPoint, UINT IndexCountPerInstance, UINT StartIndexLocation, INT BaseVertexLocation,
+       UINT InstanceCount, UINT BaseInstance
+   ) {
++    constexpr size_t stride = 32;
++    static_assert(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS) <= stride);
+     auto IndexBufferOffset = state_.InputAssembler.IndexBufferOffset;
+-    auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
++    auto PatchCountPerInstance = IndexCountPerInstance / NumControlPoint;
+     auto max_object_threadgroups = max_object_threadgroups_;
++    auto pieces = MaxTessellationPieces(PatchCountPerInstance, InstanceCount, max_object_threadgroups);
++    if (!pieces)
++      return;
++    auto draw_arguments_offset = PreAllocateArgumentBuffer(stride * pieces, 32);
+     EmitOP([=](ArgumentEncodingContext &enc) {
+-      DXMT_DRAW_INDEXED_ARGUMENTS *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(draw_arguments_offset);
+-      draw_argument->BaseVertex = BaseVertexLocation;
+-      draw_argument->IndexCount = IndexCountPerInstance;
+-      draw_argument->StartIndex = StartIndexLocation;
+-      draw_argument->InstanceCount = InstanceCount;
+-      draw_argument->StartInstance = BaseInstance;
+-
+-      auto PatchCountPerInstance = IndexCountPerInstance / NumControlPoint;
+-      auto PatchPerGroup = 32 / enc.tess_threads_per_patch;
+       auto ThreadsPerPatch = enc.tess_threads_per_patch;
+-      auto PatchPerObjectInstance = (PatchCountPerInstance - 1) / PatchPerGroup + 1;
+-
+-      if (PatchPerObjectInstance * InstanceCount > max_object_threadgroups) {
+-        WARN(
+-            "Omitted mesh draw (TS) because of too many object threadgroups (", PatchPerObjectInstance, "x",
+-            InstanceCount, ")"
+-        );
+-        return;
+-      }
+-
++      auto PatchPerGroup = 32 / ThreadsPerPatch;
+       auto [index_buffer, index_sub_offset] = enc.currentIndexBuffer();
++      auto index_buffer_offset = IndexBufferOffset + index_sub_offset;
++      auto index_buffer_handle = index_buffer;
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+-      auto &cmd = enc.encodeRenderCommand<wmtcmd_render_dxmt_tessellation_mesh_draw_indexed>();
+-      cmd.type = WMTRenderCommandDXMTTessellationMeshDrawIndexed;
+-      cmd.draw_arguments_offset = enc.getFinalArgumentBufferOffset(draw_arguments_offset);
+-      cmd.instance_count = InstanceCount;
+-      cmd.threads_per_patch = ThreadsPerPatch;
+-      cmd.patch_per_group = PatchPerGroup;
+-      cmd.patch_per_mesh_instance = PatchPerObjectInstance;
+-      cmd.index_buffer = index_buffer;
+-      cmd.index_buffer_offset = IndexBufferOffset + index_sub_offset;
++      SplitTessellationDraw(
++          PatchCountPerInstance, InstanceCount, PatchPerGroup, max_object_threadgroups,
++          [&](uint32_t piece, uint32_t patch, uint32_t patches, uint32_t instance, uint32_t instances, uint32_t groups) {
++            auto offset = draw_arguments_offset + piece * stride;
++            auto *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(offset);
++            draw_argument->BaseVertex = BaseVertexLocation;
++            draw_argument->IndexCount =
++                patches == PatchCountPerInstance ? IndexCountPerInstance : patches * NumControlPoint;
++            draw_argument->StartIndex = StartIndexLocation + patch * NumControlPoint;
++            draw_argument->InstanceCount = instances;
++            draw_argument->StartInstance = BaseInstance + instance;
++            auto &cmd = enc.encodeRenderCommand<wmtcmd_render_dxmt_tessellation_mesh_draw_indexed>();
++            cmd.type = WMTRenderCommandDXMTTessellationMeshDrawIndexed;
++            cmd.draw_arguments_offset = enc.getFinalArgumentBufferOffset(offset);
++            cmd.instance_count = instances;
++            cmd.threads_per_patch = ThreadsPerPatch;
++            cmd.patch_per_group = PatchPerGroup;
++            cmd.patch_per_mesh_instance = groups;
++            cmd.index_buffer = index_buffer_handle;
++            cmd.index_buffer_offset = index_buffer_offset;
++          }
++      );
+     });
+   }
+ 
+@@ -3305,7 +3354,9 @@ public:
+     bool dirty_cbuffer = ShaderStage.ConstantBuffers.any_dirty_masked(reflection->ConstantBufferSlotMask);
+     bool dirty_sampler = ShaderStage.Samplers.any_dirty_masked(reflection->SamplerSlotMask);
+     bool dirty_srv = ShaderStage.SRVs.any_dirty_masked(reflection->SRVSlotMaskHi, reflection->SRVSlotMaskLo);
+-    bool uav_bound = UAVBindingSet.any_bound_masked(reflection->UAVSlotMask);
++    // also when none is bound: the table of the previous shader has another layout
++    bool uav_bound = UAVBindingSet.any_bound_masked(reflection->UAVSlotMask) ||
++                     UAVBindingSet.any_dirty_masked((uint64_t)reflection->UAVSlotMask);
+     if (!dirty_cbuffer && !dirty_sampler && !dirty_srv && !uav_bound)
+       return;
+ 
+@@ -3464,18 +3515,27 @@ public:
+         bool replaced = false;
+         auto &entry = ShaderStage.ConstantBuffers.bind(slot, {pConstantBuffer}, replaced);
+         if (!replaced) {
+-          if (pFirstConstant &&
+-              pFirstConstant[slot - StartSlot] != entry.FirstConstant) {
++          // no offsets given means the whole buffer, even if it was bound at an offset before
++          UINT first_constant = pFirstConstant ? pFirstConstant[slot - StartSlot] : 0;
++          if (first_constant != entry.FirstConstant) {
+             ShaderStage.ConstantBuffers.set_dirty(slot);
+-            entry.FirstConstant = pFirstConstant[slot - StartSlot];
++            entry.FirstConstant = first_constant;
+             EmitST([=, offset = entry.FirstConstant
+                                 << 4](ArgumentEncodingContext &enc) mutable {
+               enc.bindConstantBufferOffset<Stage>(slot, offset);
+             });
+           }
+-          if (pNumConstants && pNumConstants[slot - StartSlot] != entry.NumConstants) {
++          UINT num_constants;
++          if (pNumConstants) {
++            num_constants = pNumConstants[slot - StartSlot];
++          } else {
++            D3D11_BUFFER_DESC desc;
++            pConstantBuffer->GetDesc(&desc);
++            num_constants = desc.ByteWidth >> 4;
++          }
++          if (num_constants != entry.NumConstants) {
+             ShaderStage.ConstantBuffers.set_dirty(slot);
+-            entry.NumConstants = pNumConstants[slot - StartSlot];
++            entry.NumConstants = num_constants;
+           }
+           continue;
+         }
+@@ -4375,6 +4435,8 @@ public:
+ 
+   void
+   ClearRenderTargetView(D3D11RenderTargetView *pRenderTargetView, const FLOAT ColorRGBA[4]) {
++    FrameTrace::log("clear rtv %p tex %p color %g %g %g %g\n", pRenderTargetView, pRenderTargetView->texture().ptr(),
++                    ColorRGBA[0], ColorRGBA[1], ColorRGBA[2], ColorRGBA[3]);
+     InvalidateCurrentPass();
+     auto clear_color = WMTClearColor{ColorRGBA[0], ColorRGBA[1], ColorRGBA[2], ColorRGBA[3]};
+     auto &props = pRenderTargetView->description();
+@@ -4389,6 +4451,8 @@ public:
+   ClearDepthStencilView(D3D11DepthStencilView *pDepthStencilView, UINT ClearFlags, FLOAT Depth, UINT8 Stencil) {
+     if (ClearFlags == 0)
+       return;
++    FrameTrace::log("clear dsv %p tex %p flags %u depth %g stencil %u\n", pDepthStencilView,
++                    pDepthStencilView->texture().ptr(), ClearFlags, Depth, Stencil);
+     InvalidateCurrentPass();
+     auto &props = pDepthStencilView->description();
+ 
+@@ -4854,6 +4918,55 @@ public:
+     return DrawCallStatus::Ordinary;
+   }
+ 
++  void
++  TraceDraw() {
++    auto &om = state_.OutputMerger;
++    auto &rs = state_.Rasterizer;
++    auto &ia = state_.InputAssembler;
++    FrameTrace::log("draw topology %d", ia.Topology);
++    for (unsigned i = 0; i < om.NumRTVs; i++)
++      if (om.RTVs[i])
++        FrameTrace::log(" rt%u %p tex %p %ux%u", i, om.RTVs[i].ptr(), om.RTVs[i]->texture().ptr(),
++                        om.RTVs[i]->description().Width, om.RTVs[i]->description().Height);
++    if (om.DSV)
++      FrameTrace::log(" ds %p tex %p", om.DSV.ptr(), om.DSV->texture().ptr());
++    auto &vp = rs.viewports[0];
++    auto &sc = rs.scissor_rects[0];
++    FrameTrace::log("\n  viewports %u: %g %g %g %g  scissor %s %u: %ld %ld %ld %ld\n", rs.NumViewports, vp.TopLeftX,
++                    vp.TopLeftY, vp.Width, vp.Height,
++                    rs.RasterizerState && rs.RasterizerState->IsScissorEnabled() ? "on" : "off", rs.NumScissorRects,
++                    sc.left, sc.top, sc.right, sc.bottom);
++    if (om.DepthStencilState) {
++      D3D11_DEPTH_STENCIL_DESC d;
++      om.DepthStencilState->GetDesc(&d);
++      FrameTrace::log("  depth %d write %d func %d stencil %d ref %u read %x write %x func %d ops %d %d %d\n",
++                      d.DepthEnable, d.DepthWriteMask, d.DepthFunc, d.StencilEnable, om.StencilRef, d.StencilReadMask,
++                      d.StencilWriteMask, d.FrontFace.StencilFunc, d.FrontFace.StencilFailOp,
++                      d.FrontFace.StencilDepthFailOp, d.FrontFace.StencilPassOp);
++    }
++    if (om.BlendState) {
++      D3D11_BLEND_DESC d;
++      om.BlendState->GetDesc(&d);
++      auto &b = d.RenderTarget[0];
++      FrameTrace::log("  blend %d: %d %d %d / %d %d %d mask %x factor %g\n", b.BlendEnable, b.SrcBlend, b.DestBlend,
++                      b.BlendOp, b.SrcBlendAlpha, b.DestBlendAlpha, b.BlendOpAlpha, b.RenderTargetWriteMask,
++                      om.BlendFactor[0]);
++    }
++    for (auto [stage, name] : {std::pair(PipelineStage::Vertex, "vs"), std::pair(PipelineStage::Pixel, "ps")}) {
++      auto &st = state_.ShaderStages[stage];
++      if (!st.Shader)
++        continue;
++      FrameTrace::log("  %s %s", name, st.Shader->GetManagedShader()->sha1().string().c_str());
++      for (unsigned i = 0; i < 14; i++)
++        if (st.ConstantBuffers.test_bound(i))
++          FrameTrace::log(" cb%u %p+%u", i, st.ConstantBuffers[i].Buffer.ptr(), st.ConstantBuffers[i].FirstConstant);
++      for (unsigned i = 0; i < 16; i++)
++        if (st.SRVs.test_bound(i) && st.SRVs[i].SRV)
++          FrameTrace::log(" t%u %p", i, st.SRVs[i].SRV->texture().ptr());
++      FrameTrace::log("\n");
++    }
++  }
++
+   template <bool IndexedDraw>
+   DrawCallStatus
+   PreDraw() {
+@@ -4948,6 +5061,8 @@ public:
+         cmd.rect_count = scissors.size();
+       });
+     }
++    if (FrameTrace::on())
++      TraceDraw();
+     dirty_state.clrAll();
+     if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady) {
+       UploadShaderStageResourceBinding<PipelineStage::Vertex, PipelineKind::Tessellation>();
+diff --git a/src/d3d11/d3d11_loop_guard.hpp b/src/d3d11/d3d11_loop_guard.hpp
+new file mode 100644
+index 0000000..19b248b
+--- /dev/null
++++ b/src/d3d11/d3d11_loop_guard.hpp
+@@ -0,0 +1,125 @@
++#pragma once
++#include <cstdint>
++#include <cstring>
++#include <vector>
++#include "airconv_public.h"
++
++namespace dxmt {
++
++/*
++Blur shaders read how often to loop from a constant buffer. A wrong value makes the loop practically
++endless, and macOS then resets the whole GPU instead of only stopping the game. This finds loops of the form
++
++    loop
++      ige  t, counter, limit
++      breakc_nz t
++
++in pixel shaders that index a constant buffer dynamically, and puts "imin limit, limit, l(max)" before them.
++Particle compute shaders have the same problem, with the limit read straight from the constant buffer:
++
++    loop                               loop
++      ige  t, counter, cb0[59].x   ->    imin t, cb0[59].x, l(max)
++      breakc_nz t                        ige  t, counter, t
++                                         breakc_nz t
++
++(or uge and umin). Those constants are also listed in "constants".
++Returns an empty vector if there is nothing to change. The container checksum is left alone: nothing checks it.
++*/
++inline std::vector<uint8_t>
++LimitShaderLoops(
++    const void *data, size_t size, uint32_t max_iterations, std::vector<MTL_SHADER_LOOP_CONSTANT> &constants
++) {
++  constexpr uint32_t OP_BREAKC = 3, OP_IGE = 33, OP_IMIN = 37, OP_LOOP = 48, OP_CUSTOMDATA = 53,
++                     OP_UGE = 80, OP_UMIN = 84, OP_DCL_CB = 89, PIXEL = 0, COMPUTE = 5;
++  auto bytes = (const uint8_t *)data;
++  auto rd = [&](size_t o) { uint32_t v; memcpy(&v, bytes + o, 4); return v; };
++  if (size < 32 || memcmp(bytes, "DXBC", 4) || rd(24) != size)
++    return {};
++  uint32_t chunks = rd(28);
++  if (chunks > (size - 32) / 4)
++    return {};
++  size_t code = 0;
++  uint32_t code_size = 0;
++  for (uint32_t i = 0; i < chunks; i++) {
++    size_t o = rd(32 + i * 4);
++    if (o > size - 8 || rd(o + 4) > size - 8 - o)
++      return {};
++    if (!memcmp(bytes + o, "SHDR", 4) || !memcmp(bytes + o, "SHEX", 4)) {
++      code = o;
++      code_size = rd(o + 4);
++    }
++  }
++  if (!code || code_size < 8 || code_size % 4)
++    return {};
++  std::vector<uint32_t> in(code_size / 4);
++  memcpy(in.data(), bytes + code + 8, code_size);
++  size_t end = in[1];
++  uint32_t kind = in[0] >> 16;
++  if (end > in.size() || (kind != PIXEL && kind != COMPUTE))
++    return {};
++
++  auto length = [&](size_t p) -> size_t {
++    if ((in[p] & 0x7ff) == OP_CUSTOMDATA)
++      return p + 1 < end ? in[p + 1] : 0;
++    return (in[p] >> 24) & 0x7f;
++  };
++  // A plain "r#.c" source: one component selected, a temporary register, one immediate index.
++  auto is_temp = [](uint32_t token) { return (token & ~0x30u) == 0x0010000a; };
++  // The same for "cb#[#].c".
++  auto is_constant = [](uint32_t token) { return (token & ~0x30u) == 0x0020800a; };
++
++  std::vector<uint32_t> out(in.begin(), in.begin() + 2);
++  bool dynamic_cb = false, changed = false;
++  for (size_t p = 2; p < end;) {
++    size_t n = length(p);
++    if (!n || n > end - p)
++      return {};
++    uint32_t op = in[p] & 0x7ff;
++    if (op == OP_DCL_CB && (in[p] & 0x800))
++      dynamic_cb = true;
++    if (kind == COMPUTE && op == OP_LOOP && n == 1 && p + 12 <= end) {
++      const uint32_t *t = &in[p + 1];
++      uint32_t compare = t[0] & 0x7ff;
++      if ((t[0] == (0x08000000 | OP_IGE) || t[0] == (0x08000000 | OP_UGE)) && is_temp(t[3]) && is_constant(t[5]) &&
++          (t[8] & 0x7ff) == OP_BREAKC && (t[8] & 0x40000) && ((t[8] >> 24) & 0x7f) == 3 && is_temp(t[9]) &&
++          t[10] == t[2] && t[1] == (0x00100002u | (0x10u << ((t[9] >> 4) & 3))) && !(t[4] == t[2] && t[3] == t[9])) {
++        out.push_back(in[p]);
++        out.insert(out.end(), {0x08000000 | (compare == OP_IGE ? OP_IMIN : OP_UMIN), t[1], t[2], t[5], t[6], t[7], 0x00004001, max_iterations});
++        out.insert(out.end(), {0x07000000 | compare, t[1], t[2], t[3], t[4], t[9], t[2]});
++        constants.push_back({t[6], t[7] * 16 + ((t[5] >> 4) & 3) * 4});
++        p += 9;
++        changed = true;
++        continue;
++      }
++    }
++    if (kind == PIXEL && dynamic_cb && op == OP_LOOP && n == 1 && p + 11 <= end) {
++      const uint32_t *t = &in[p + 1];
++      if (t[0] == (0x07000000 | OP_IGE) && is_temp(t[3]) && is_temp(t[5]) && (t[7] & 0x7ff) == OP_BREAKC &&
++          (t[7] & 0x40000) && ((t[7] >> 24) & 0x7f) == 3 && is_temp(t[8]) && t[9] == t[2] &&
++          t[1] == (0x00100002u | (0x10u << ((t[8] >> 4) & 3)))) {
++        uint32_t component = (t[5] >> 4) & 3;
++        out.insert(out.end(), {0x07000000 | OP_IMIN, 0x00100002u | (0x10u << component), t[6], t[5], t[6], 0x00004001, max_iterations});
++        changed = true;
++      }
++    }
++    out.insert(out.end(), in.begin() + p, in.begin() + p + n);
++    p += n;
++  }
++  if (!changed)
++    return {};
++  out[1] = out.size();
++
++  uint32_t new_size = out.size() * 4, grown = new_size - code_size;
++  std::vector<uint8_t> result(bytes, bytes + code + 8);
++  result.insert(result.end(), (uint8_t *)out.data(), (uint8_t *)out.data() + new_size);
++  result.insert(result.end(), bytes + code + 8 + code_size, bytes + size);
++  auto wr = [&](size_t o, uint32_t v) { memcpy(result.data() + o, &v, 4); };
++  wr(24, result.size());
++  wr(code + 4, new_size);
++  for (uint32_t i = 0; i < chunks; i++)
++    if (rd(32 + i * 4) > code)
++      wr(32 + i * 4, rd(32 + i * 4) + grown);
++  return result;
++}
++
++} // namespace dxmt
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index ec17d04..1e2d0f9 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -1,3 +1,4 @@
++#include "d3d11_loop_guard.hpp"
+ #include "d3d11_pipeline_cache.hpp"
+ #include "airconv_public.h"
+ #include "d3d11_device.hpp"
+@@ -7,9 +8,11 @@
+ #include "dxmt_tasks.hpp"
+ #include "log/log.hpp"
+ #include "sha1/sha1_util.hpp"
++#include "util_env.hpp"
+ #include "../d3d10/d3d10_shader.hpp"
+ #include "../d3d10/d3d10_input_layout.hpp"
+ #include <cstring>
++#include <fstream>
+ #include <shared_mutex>
+ 
+ namespace dxmt {
+@@ -72,14 +75,18 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     sm50_shader_t shader = nullptr;
+     Sha1Digest sha1_;
+     MTL_SHADER_REFLECTION reflection_;
++    std::vector<MTL_SHADER_LOOP_CONSTANT> loop_constants_;
+     MTL_SM50_SHADER_ARGUMENT *arguments_info_buffer;
+     std::unordered_map<ShaderVariant, std::unique_ptr<CompiledShader>> variants;
+ 
+   public:
+     CachedSM50Shader(PipelineCache *cache, sm50_shader_t shader_transferred,
+-                     const Sha1Digest &hash, MTL_SHADER_REFLECTION &reflection)
++                     const Sha1Digest &hash, MTL_SHADER_REFLECTION &reflection,
++                     std::vector<MTL_SHADER_LOOP_CONSTANT> &&loop_constants)
+         : cache(cache), shader(shader_transferred), sha1_(hash),
+-          reflection_(reflection) {
++          reflection_(reflection), loop_constants_(std::move(loop_constants)) {
++      reflection_.NumLoopConstants = loop_constants_.size();
++      reflection_.LoopConstants = loop_constants_.data();
+       if (reflection_.NumConstantBuffers + reflection_.NumArguments) {
+         arguments_info_buffer = (MTL_SM50_SHADER_ARGUMENT *)malloc(
+             sizeof(MTL_SM50_SHADER_ARGUMENT) *
+@@ -220,6 +227,12 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+   CachedSM50Shader *CreateShader(const void *pBytecode,
+                                  uint32_t BytecodeLength) {
+     auto sha1 = Sha1HashState::compute(pBytecode, BytecodeLength);
++    // Debugging aid: a Windows folder to save every shader the game creates in.
++    static const std::string dump_path = env::getEnvVar("DXMT_SHADER_DUMP_PATH");
++    if (!dump_path.empty()) {
++      std::ofstream out(dump_path + "\\" + sha1.string() + ".cso", std::ios::binary);
++      out.write((const char *)pBytecode, BytecodeLength);
++    }
+     {
+       std::shared_lock<std::shared_mutex> lock(mutex_shares);
+       auto result = shaders_.find(sha1);
+@@ -230,12 +243,31 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     sm50_error_t err;
+     sm50_shader_t sm50;
+     MTL_SHADER_REFLECTION reflection;
++    // DXMT_LOOP_LIMIT=0 turns this off.
++    static const std::string limit_setting = env::getEnvVar("DXMT_LOOP_LIMIT");
++    static const uint32_t loop_limit = limit_setting.empty() ? 512 : strtoul(limit_setting.c_str(), nullptr, 10);
++    std::vector<uint8_t> limited;
++    std::vector<MTL_SHADER_LOOP_CONSTANT> loop_constants;
++    if (loop_limit)
++      limited = LimitShaderLoops(pBytecode, BytecodeLength, loop_limit, loop_constants);
++    if (limited.size()) {
++      if (loop_constants.empty())
++        WARN("Limiting the loops of pixel shader ", sha1.string(), " to ", loop_limit, " rounds");
++      // Also keeps compiled versions apart from ones without the limit in the shader cache.
++      sha1 = Sha1HashState::compute(limited.data(), limited.size());
++      pBytecode = limited.data();
++      BytecodeLength = limited.size();
++      std::shared_lock<std::shared_mutex> lock(mutex_shares);
++      auto result = shaders_.find(sha1);
++      if (result != shaders_.end())
++        return result->second.get();
++    }
+     if (SM50Initialize(pBytecode, BytecodeLength, &sm50, &reflection, &err)) {
+       ERR("Failed to initialize shader: ", SM50GetErrorMessageString(err));
+       SM50FreeError(err);
+       return nullptr;
+     }
+-    auto shader = std::make_unique<CachedSM50Shader>(this, sm50, sha1, reflection);
++    auto shader = std::make_unique<CachedSM50Shader>(this, sm50, sha1, reflection, std::move(loop_constants));
+     {
+       std::unique_lock<std::shared_mutex> lock(mutex_shares);
+       auto result = shaders_.find(sha1);
+diff --git a/src/d3d11/d3d11_pipeline_ts.cpp b/src/d3d11/d3d11_pipeline_ts.cpp
+index 8b7f1f3..1ffce44 100644
+--- a/src/d3d11/d3d11_pipeline_ts.cpp
++++ b/src/d3d11/d3d11_pipeline_ts.cpp
+@@ -54,7 +54,8 @@ public:
+ 
+     if (!device_->GetMTLDevice().supportsFamily(WMTGPUFamilyApple9)) {
+       // indeed this value might be too conservative
+-      max_potential_factor = std::min(8u, max_potential_factor);
++      // On AMD, triangles get other triangles' vertex data above 5 (seen on Navi 21, tests/tess.c).
++      max_potential_factor = std::min(5u, max_potential_factor);
+     }
+     auto expected_tess_factor = hull_reflection.Tessellator.MaxFactor;
+     if (uint32_t tess_factor_config = Config::getInstance().getOption<int32_t>("d3d11.maxTessFactor", 0u);
+diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
+index e32145f..29ebc10 100644
+--- a/src/d3d11/d3d11_swapchain.cpp
++++ b/src/d3d11/d3d11_swapchain.cpp
+@@ -1,3 +1,4 @@
++#include "d3d11_trace.hpp"
+ #include "d3d11_swapchain.hpp"
+ #include "com/com_guid.hpp"
+ #include "config/config.hpp"
+@@ -768,6 +769,7 @@ public:
+ 
+     std::unique_lock<d3d11_device_mutex> lock(device_->mutex);
+ 
++    FrameTrace::frame();
+     device_context_->PrepareFlush();
+     if (hr == DXGI_STATUS_OCCLUDED) {
+       // flush commands without presenting
+diff --git a/src/d3d11/d3d11_trace.hpp b/src/d3d11/d3d11_trace.hpp
+new file mode 100644
+index 0000000..686cd81
+--- /dev/null
++++ b/src/d3d11/d3d11_trace.hpp
+@@ -0,0 +1,52 @@
++#pragma once
++#include <atomic>
++#include <cstdarg>
++#include <cstdio>
++#include <string>
++#include <windows.h>
++#include "util_env.hpp"
++
++namespace dxmt {
++
++/*
++Debugging aid. With DXMT_TRACE_PATH set to a Windows folder, creating a file called "go" in it writes the
++D3D11 calls of the next two frames to frame-N.txt there. Does nothing otherwise.
++*/
++class FrameTrace {
++public:
++  static bool on() { return file_ != nullptr; }
++
++  static void log(const char *format, ...) {
++    if (!file_)
++      return;
++    va_list args;
++    va_start(args, format);
++    vfprintf(file_, format, args);
++    va_end(args);
++  }
++
++  // Called with the device lock held, at every Present.
++  static void frame() {
++    static const std::string path = env::getEnvVar("DXMT_TRACE_PATH");
++    static unsigned count = 0, number = 0, left = 0;
++    if (path.empty())
++      return;
++    if (file_) {
++      fprintf(file_, "==== present\n");
++      if (!--left) {
++        fclose(file_);
++        file_ = nullptr;
++      }
++      return;
++    }
++    if (++count % 16 || !DeleteFileA((path + "\\go").c_str()))
++      return;
++    file_ = fopen((path + "\\frame-" + std::to_string(number++) + ".txt").c_str(), "w");
++    left = 2;
++  }
++
++private:
++  static inline FILE *file_ = nullptr;
++};
++
++} // namespace dxmt
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 7b29f1e..ce3cf05 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -23,6 +23,8 @@
+ #include "dxmt_format.hpp"
+ #include "dxmt_occlusion_query.hpp"
+ #include "dxmt_presenter.hpp"
++#include "util_env.hpp"
++#include "util_string.hpp"
+ #include "wsi_platform.hpp"
+ #include <cstdint>
+ #include <cfloat>
+@@ -205,6 +207,36 @@ template void ArgumentEncodingContext::encodeConstantBuffers<PipelineStage::Pixe
+     uint64_t argument_buffer_offset
+ );
+ 
++// Names the passes, so that the report after a GPU reset (ARRACK_GPU_LOG) can tell which one failed.
++static const bool label_passes = env::getEnvVar("DXMT_LABEL_PASSES") == "1";
++
++// Reports constants that would make a loop run (nearly) forever, which is what hangs the GPU.
++static void
++checkLoopConstants(
++    const MTL_SHADER_REFLECTION *reflection, uint32_t slot, BufferAllocation *allocation, uint64_t offset,
++    uint64_t length
++) {
++  static unsigned reports = 0;
++  if (reports >= 40)
++    return;
++  for (unsigned i = 0; i < reflection->NumLoopConstants; i++) {
++    auto &constant = reflection->LoopConstants[i];
++    if (constant.SM50BindingSlot != slot)
++      continue;
++    auto memory = reinterpret_cast<const char *>(allocation->mappedMemory(0));
++    bool inside = constant.ByteOffset + 4 <= length;
++    uint32_t value = 0;
++    if (inside && memory)
++      memcpy(&value, memory + offset + constant.ByteOffset, 4);
++    if (inside && value <= 512)
++      continue;
++    reports++;
++    WARN("Loop constant cb", slot, "+", constant.ByteOffset, inside ? " is " : " is outside the buffer ", value,
++         ", buffer offset ", offset, " remaining length ", length, " flags ", allocation->flags().raw(), " group size ",
++         reflection->ThreadgroupSize[0]);
++  }
++}
++
+ template <PipelineStage stage, PipelineKind kind>
+ void
+ ArgumentEncodingContext::encodeConstantBuffers(const MTL_SHADER_REFLECTION *reflection, const MTL_SM50_SHADER_ARGUMENT * constant_buffers, uint64_t offset) {
+@@ -226,6 +258,8 @@ ArgumentEncodingContext::encodeConstantBuffers(const MTL_SHADER_REFLECTION *refl
+       auto [argbuf_alloc, argbuf_offset] = access<stage>(argbuf, cbuf.offset, valid_length, ResourceAccess::Read);
+       encoded_buffer[arg.StructurePtrOffset] = argbuf_alloc->gpuAddress() + argbuf_offset + cbuf.offset;
+       makeResident<stage, kind>(argbuf.ptr());
++      if (unlikely(reflection->NumLoopConstants))
++        checkLoopConstants(reflection, arg.SM50BindingSlot, argbuf_alloc, argbuf_offset + cbuf.offset, valid_length);
+       break;
+     }
+     default:
+@@ -963,6 +997,10 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+       }
+       auto gpu_buffer_ = data->allocated_argbuf;
+       auto encoder = cmdbuf.renderCommandEncoder(render_pass_info);
++      if (label_passes)
++        encoder.setLabel(WMT::String::string(
++            str::format("render ", data->id, " ", data->render_target_width, "x", data->render_target_height, " targets ",
++                        (int)data->render_target_count).c_str(), WMTUTF8StringEncoding));
+       data->fence_wait.forEach(
+           data->fence_wait_vertex, // if a fence is waited pre-raster, no need to wait again at fragment
+           [&](auto id) { encoder.waitForFence(fence_pool_[id], WMTRenderStagePreRaster); },
+@@ -1058,6 +1096,8 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+     case EncoderType::Compute: {
+       auto data = static_cast<ComputeEncoderData *>(current);
+       auto encoder = cmdbuf.computeCommandEncoder(true);
++      if (label_passes)
++        encoder.setLabel(WMT::String::string(str::format("compute ", data->id).c_str(), WMTUTF8StringEncoding));
+       data->fence_wait.forEach([&](auto id) { encoder.waitForFence(fence_pool_[id]); });
+       struct wmtcmd_compute_setbuffer setcmd;
+       setcmd.type = WMTComputeCommandSetBuffer;
+diff --git a/src/dxmt/dxmt_resource_initializer.cpp b/src/dxmt/dxmt_resource_initializer.cpp
+index b961a6a..05dc7fb 100644
+--- a/src/dxmt/dxmt_resource_initializer.cpp
++++ b/src/dxmt/dxmt_resource_initializer.cpp
+@@ -19,12 +19,17 @@
+ #include "Metal.hpp"
+ #include "dxmt_resource_initializer.hpp"
+ #include "dxmt_format.hpp"
++#include "log/log.hpp"
+ #include "util_math.hpp"
+ #include <cstdint>
+ #include <mutex>
+ 
+ namespace dxmt {
+ 
++/*
++These run inside a "while (true)" loop: when the batch is full they send it and start over. (It used to be
++"do ... while (0)", where "continue" leaves the loop, so the upload that didn't fit was lost.)
++*/
+ #define ALLOC_BLIT(type, cmd)                                                                                          \
+   type *cmd = nullptr;                                                                                                 \
+   if (!allocateBlit(&cmd)) {                                                                                           \
+@@ -81,7 +86,7 @@ uint64_t
+ ResourceInitializer::initWithZero(BufferAllocation *buffer, uint64_t offset, uint64_t length) {
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+ 
+-  do {
++  while (true) {
+     RETAIN(buffer);
+     ALLOC_BLIT(wmtcmd_blit_fillbuffer, fill);
+     fill->type = WMTBlitCommandFillBuffer;
+@@ -89,8 +94,8 @@ ResourceInitializer::initWithZero(BufferAllocation *buffer, uint64_t offset, uin
+     fill->offset = offset;
+     fill->length = length;
+     fill->value = 0;
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -103,7 +108,7 @@ ResourceInitializer::initDepthStencilWithZero(
+   auto height_sub = std::max(1u, texture->height() >> level);
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  while (true) {
+     RETAIN(allocation);
+     ALLOC_CLEAR(info);
+ 
+@@ -126,8 +131,8 @@ ResourceInitializer::initDepthStencilWithZero(
+       info->stencil.slice = slice;
+       info->stencil.level = level;
+     }
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -140,7 +145,7 @@ ResourceInitializer::initRenderTargetWithZero(
+   auto height_sub = std::max(1u, texture->height() >> level);
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  while (true) {
+     RETAIN(allocation);
+     ALLOC_CLEAR(info);
+ 
+@@ -153,8 +158,8 @@ ResourceInitializer::initRenderTargetWithZero(
+     info->colors[0].store_action = WMTStoreActionStore;
+     info->colors[0].slice = slice;
+     info->colors[0].level = level;
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -205,7 +210,7 @@ ResourceInitializer::initWithZero(
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+ 
+-  do {
++  while (true) {
+     ALLOC_ZERO(zero, total_bytes_needed);
+     RETAIN(allocation);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture, copy);
+@@ -220,8 +225,8 @@ ResourceInitializer::initWithZero(
+     copy->slice = slice;
+     copy->level = level;
+     copy->origin = {0, 0, 0};
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -274,7 +279,7 @@ ResourceInitializer::initWithData(
+   size_t total_bytes_needed = bytes_per_image_needed * depth_sub;
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  while (true) {
+     RETAIN(allocation);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture, copy);
+     ALLOC_GPU(temp, total_bytes_needed);
+@@ -305,8 +310,8 @@ ResourceInitializer::initWithData(
+     copy->slice = slice;
+     copy->level = level;
+     copy->origin = {0, 0, 0};
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+@@ -326,7 +331,7 @@ ResourceInitializer::initDepthStencilWithData(
+   size_t stencil_bytes_per_image = stencil_bytes_per_row * height_sub;
+ 
+   std::lock_guard<dxmt::mutex> lock(mutex_);
+-  do {
++  while (true) {
+     RETAIN(allocation);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture_withblitoption, depth_copy);
+     ALLOC_BLIT(wmtcmd_blit_copy_from_buffer_to_texture_withblitoption, stencil_copy);
+@@ -375,14 +380,21 @@ ResourceInitializer::initDepthStencilWithData(
+     stencil_copy->level = level;
+     stencil_copy->origin = {0, 0, 0};
+     stencil_copy->options = WMTBlitOptionStencilFromDepthStencil;
+-
+-  } while (0);
++    break;
++  }
+ 
+   return current_seq_id_;
+ }
+ 
+ std::uint64_t
+ ResourceInitializer::flushInternal() {
++  if (flushing_full_batch_) {
++    static unsigned count = 0;
++    if (!(count & (count + 1))) // 1st, 2nd, 4th, 8th...
++      WARN("Upload batch was full, times so far: ", count + 1);
++    count++;
++  }
++  flushing_full_batch_ = true;
+   auto pool = WMT::MakeAutoreleasePool();
+ 
+   auto seq_id = current_seq_id_++;
+@@ -410,6 +422,7 @@ ResourceInitializer::flushToWait() {
+     return current_seq_id_ - 1;
+   }
+ 
++  flushing_full_batch_ = false; // a normal one
+   return flushInternal();
+ }
+ 
+diff --git a/src/dxmt/dxmt_resource_initializer.hpp b/src/dxmt/dxmt_resource_initializer.hpp
+index 187df0b..dcfbc6f 100644
+--- a/src/dxmt/dxmt_resource_initializer.hpp
++++ b/src/dxmt/dxmt_resource_initializer.hpp
+@@ -114,6 +114,7 @@ private:
+       blit_cmd_tail->next.set(ptr);
+       blit_cmd_tail = ptr;
+       ptr->next.set(nullptr);
++      ptr->type = WMTBlitCommandNop; // the batch may be sent before the caller has filled this in
+       *p = (T *)ptr;
+       return true;
+     }
+@@ -140,6 +141,7 @@ private:
+   bool retainAllocation(Allocation *allocation);
+ 
+   uint64_t current_seq_id_ = 1;
++  bool flushing_full_batch_ = true;
+   uint64_t cached_coherent_seq_id = 0;
+   WMT::Device device_;
+   WMT::Reference<WMT::CommandQueue> upload_queue_;

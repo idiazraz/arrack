@@ -1,0 +1,24 @@
+#!/bin/bash
+# Installs "Arrack" in ~/Applications and makes it open steam:// links and game shortcuts.
+#   install-app [--remove]
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd); app="$HOME/Applications/Arrack.app"; exe="$app/Contents/MacOS/opener"
+ls=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+if [ "${1:-}" = --remove ]; then
+    [ ! -x "$exe" ] || { "$exe" --restore-default || true; "$ls" -u "$app" || true; rm -rf "$app"; }
+    echo "removed, Steam opens normally again"; exit 0
+fi
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+clang -arch x86_64 -mmacosx-version-min=15.0 -O2 -Wall -fobjc-arc -framework Cocoa -o "$exe" "$root/app/main.m"
+# The icon comes from the Steam already on this Mac.
+cp "/Applications/Steam.app/Contents/Resources/Steam.icns" "$app/Contents/Resources/Steam.icns" 2>/dev/null || true
+p="$app/Contents/Info.plist"; rm -f "$p"; plutil -create xml1 "$p"
+set_() { plutil -insert "$1" "-$2" "$3" "$p"; }
+set_ CFBundleIdentifier string local.arrack.steam; set_ CFBundleName string "Arrack"; set_ CFBundleExecutable string opener
+set_ CFBundlePackageType string APPL; set_ CFBundleIconFile string Steam.icns; set_ CFBundleShortVersionString string 0.1; set_ CFBundleVersion string 1
+set_ LSUIElement bool true; set_ NSHighResolutionCapable bool true; set_ ArrackRoot string "$root"
+# macOS may count Steam and its games as part of this app when they ask for these.
+set_ NSMicrophoneUsageDescription string "Voice chat in Steam and games."; set_ NSCameraUsageDescription string "Camera use in Steam and games."
+set_ CFBundleURLTypes json '[{"CFBundleURLName":"Steam link","CFBundleURLSchemes":["steam","steamlink"]}]'
+codesign -s - -f "$app" 2>/dev/null; codesign -v "$app"
+"$ls" -f "$app"; "$exe" --make-default; echo "installed $app"

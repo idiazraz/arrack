@@ -1,0 +1,13 @@
+"compatibilitytools"
+{
+  "compat_tools"
+  {
+    "arrack"
+    {
+      "install_path" "."
+      "display_name" "Arrack (Wine + DXMT)"
+      "from_oslist" "windows"
+      "to_oslist" "macos"
+    }
+  }
+}

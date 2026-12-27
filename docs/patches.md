@@ -1,0 +1,19 @@
+# The patches
+
+| Patch | For | What it does |
+|---|---|---|
+| `dxmt-0.81-split-tessellation.patch` | DXMT v0.81 | see below |
+| `wine-11.23-darwin-msync.patch` | Wine 11.23 | Windows sync objects in shared memory (from Blacksmith) |
+| `wine-11.23-display-lock.patch` | Wine 11.23 | fixes a deadlock when a game changes displays |
+
+The DXMT patch has grown past its name:
+
+- splits large tessellated draws, which AMD cards otherwise draw with pieces missing
+- images uploaded when a batch is full are no longer lost
+- `ClearView` stays inside the target; plain `SetConstantBuffers` resets an earlier offset
+- unbound UAV slots are passed on, and runaway shader loops are limited and logged
+- debugging aids: a frame recorder (`DXMT_TRACE_PATH`) and names for render passes (`DXMT_LABEL_PASSES=1`)
+
+There is no script for building them yet. Built files go in `build/patched/`, laid out like `engine/run/`
+(for example `build/patched/lib/wine/x86_64-windows/d3d11.dll`), and `bin/build-engine` copies them in.
+DXMT's Windows files also need `winebuild --builtin FILE`, or Wine won't use them.

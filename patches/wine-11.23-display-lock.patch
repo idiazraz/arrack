@@ -1,0 +1,125 @@
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -35,6 +35,7 @@
+ #include "d3dkmdt.h"
+ #include "wine/wingdi16.h"
+ #include "wine/server.h"
++#include "wine/unixlib.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(system);
+ 
+@@ -349,6 +350,9 @@
+         assert( 0 );
+     }
+ }
++
++/* the display_device_init mutex while this process holds it, protected by display_lock */
++static HANDLE held_init_mutex;
+ 
+ static HANDLE get_display_device_init_mutex( void )
+ {
+@@ -366,11 +370,13 @@
+     InitializeObjectAttributes( &attr, &name, OBJ_OPENIF, NULL, NULL );
+     if (NtCreateMutant( &mutex, MUTEX_ALL_ACCESS, &attr, FALSE ) < 0) return 0;
+     NtWaitForSingleObject( mutex, FALSE, NULL );
++    held_init_mutex = mutex;
+     return mutex;
+ }
+ 
+ static void release_display_device_init_mutex( HANDLE mutex )
+ {
++    held_init_mutex = 0;
+     NtReleaseMutant( mutex, NULL );
+     NtClose( mutex );
+ }
+@@ -2607,6 +2613,16 @@
+ 
+     ERR( "Failed to find monitor with path %s\n", debugstr_a(path) );
+     return NULL;
++}
++
++/* ARRACK_TEST_DISPLAY_FAULT=N makes the Nth check crash, to test the recovery in lock_display_devices */
++static BOOL test_display_fault(void)
++{
++    static int left = -1;
++    const char *env;
++
++    if (left == -1) left = (env = getenv( "ARRACK_TEST_DISPLAY_FAULT" )) ? atoi( env ) : 0;
++    return left && !--left;
+ }
+ 
+ static BOOL update_display_cache_from_registry( UINT64 serial )
+@@ -2642,6 +2658,7 @@
+     mutex = get_display_device_init_mutex();
+ 
+     clear_display_devices();
++    if (test_display_fault()) *(volatile int *)8 = 0;
+ 
+     enum_device_keys( "PCI", guid_devclass_displayW, sizeof(guid_devclass_displayW), enum_gpus );
+     enum_device_keys( "DISPLAY", guid_devclass_monitorW, sizeof(guid_devclass_monitorW), enum_monitors );
+@@ -2937,17 +2954,32 @@
+         return TRUE;
+     }
+ 
+-    if (!force && !update_display_cache_from_registry( serial )) force = TRUE;
+-    if (force)
+-    {
+-        if (!get_vulkan_gpus( &ctx.vulkan_gpus )) WARN( "Failed to find any Vulkan GPU\n" );
+-        if (!get_opengl_gpus( &ctx.opengl_gpus )) WARN( "Failed to find any OpenGL GPU\n" );
+-        if (!(status = update_display_devices( &ctx ))) commit_display_devices( &ctx );
+-        else WARN( "Failed to update display devices, status %#x\n", status );
+-        release_display_manager_ctx( &ctx );
++    /* A fault in here would otherwise go straight back to the application with display_lock and the
++     * display_device_init mutex still held, and every other process would then wait for them forever. */
++    __TRY
++    {
++        if (!force && !update_display_cache_from_registry( serial )) force = TRUE;
++        if (force)
++        {
++            if (!get_vulkan_gpus( &ctx.vulkan_gpus )) WARN( "Failed to find any Vulkan GPU\n" );
++            if (!get_opengl_gpus( &ctx.opengl_gpus )) WARN( "Failed to find any OpenGL GPU\n" );
++            if (!(status = update_display_devices( &ctx ))) commit_display_devices( &ctx );
++            else WARN( "Failed to update display devices, status %#x\n", status );
++            if (test_display_fault()) *(volatile int *)8 = 0;
++            release_display_manager_ctx( &ctx );
+ 
+-        ret = update_display_cache_from_registry( serial );
++            ret = update_display_cache_from_registry( serial );
++        }
+     }
++    __EXCEPT
++    {
++        ERR( "crashed while reading the displays, releasing the locks\n" );
++        if (held_init_mutex) release_display_device_init_mutex( held_init_mutex );
++        monitor_update_serial = 0;  /* read everything again next time */
++        last_query_display_time = 0;
++        ret = FALSE;
++    }
++    __ENDTRY
+ 
+     if (!ret)
+     {
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -27,6 +27,7 @@
+ #include "config.h"
+ 
+ #include <assert.h>
++#include <dlfcn.h>
+ #include <pthread.h>
+ #include <signal.h>
+ #include <stdlib.h>
+@@ -2103,7 +2104,12 @@
+ 
+     if (data->jmp_buf)
+     {
+-        TRACE_(seh)( "returning to handler\n" );
++        Dl_info info;
++
++        if (dladdr( (void *)context->Rip, &info ) && info.dli_fname)
++            ERR_(seh)( "caught a crash at %s+%#lx (%s)\n", info.dli_fname,
++                       (unsigned long)(context->Rip - (ULONG_PTR)info.dli_fbase), info.dli_sname ? info.dli_sname : "?" );
++        else ERR_(seh)( "caught a crash at %#lx\n", (unsigned long)context->Rip );
+         RDI_sig(sigcontext) = (ULONG_PTR)data->jmp_buf;
+         RSI_sig(sigcontext) = 1;
+         RIP_sig(sigcontext) = (ULONG_PTR)longjmp;

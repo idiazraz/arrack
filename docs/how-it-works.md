@@ -1,0 +1,19 @@
+# How it works
+
+<img src="assets/how-it-works.svg" alt="Steam, then Arrack, then Wine, then DXMT, then your graphics card" width="100%">
+
+1. **`addon/`** is loaded into Steam and turns on the Steam Play code that the Mac client contains but leaves off. It checks
+   Steam's code first and does nothing if an update changed it.
+2. **`addon/tools/arrack/run`** and **`bin/arrack-run`** start the game in its own Windows folder.
+3. **`winsteam/`** has a small stand-in for Windows Steam, and runs games' install scripts.
+4. **`src/`** joins DXMT to Wine's windows, and adds the keyboard, sound and logging parts.
+5. **The Steam bridge**, `lsteamclient`, passes the game's Steam calls to the Mac client.
+
+## Tests
+
+    make test test-addon test-keys test-bridge test-gpu test-setup test-play
+
+`make test-steam` needs Steam running and signed in. The other files in `tests/` each check one graphics bug and aren't in
+the Makefile yet.
+
+The banner is drawn by a program, [assets/banner.m](assets/banner.m).

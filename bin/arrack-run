@@ -1,0 +1,75 @@
+#!/bin/bash
+# Runs a Windows game for Steam. Steam calls this as the game's "macOS build".
+#   arrack-run --appid ID [hud=1] [debug=1] GAME.exe [args...]
+set -euo pipefail
+
+root=${ARRACK_HOME:-$HOME/Library/Application Support/Arrack}
+engine=${ARRACK_ENGINE:-$(cd "$(dirname "$0")/.." && pwd)/engine/run}
+wine=$engine/bin/wine
+hud=0 debug=0 appid=
+die() { echo "arrack: $*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --appid) [ $# -ge 2 ] || die "--appid needs a value"; appid=$2; shift 2 ;;
+        hud=*) hud=${1#*=}; shift ;;
+        debug=*) debug=${1#*=}; shift ;;
+        *) break ;;
+    esac
+done
+[ $# -ge 1 ] || die "no game given"
+exe=$1; shift
+case "$appid" in ''|*[!0-9]*) die "bad or missing appid '$appid'" ;; esac
+[ -f "$exe" ] || die "game not found: $exe"
+[ -x "$wine" ] || die "Wine engine not installed at $wine"
+
+# One prefix per game, like Proton's compatdata.
+export WINEPREFIX="${ARRACK_PREFIX:-$root/compatdata/$appid/pfx}"
+mkdir -p "$WINEPREFIX"
+export WINEDLLOVERRIDES="winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
+export SteamAppId="$appid" SteamGameId="$appid"
+# Install scripts run before the game and must not look like it to Steam.
+[ -z "${ARRACK_SETUP:-}" ] || unset SteamAppId SteamGameId SteamOverlayGameId
+if [ "$debug" = 1 ]; then export WINEDEBUG=+loaddll,+seh; else export WINEDEBUG=${WINEDEBUG:--all}; fi
+# Windows sync objects in shared memory instead of through wineserver. WINEMSYNC=0 turns it off.
+export WINEMSYNC=${WINEMSYNC:-1}
+# Games start a worker per core, and past about 12 they mostly wake each other. ARRACK_CPUS=0 shows all.
+if [ -z "${ARRACK_CPUS:-}" ] && [ "$(sysctl -n hw.logicalcpu)" -gt 12 ]; then ARRACK_CPUS=12; fi
+export ARRACK_CPUS=${ARRACK_CPUS:-0}
+if [ "$hud" = 1 ]; then export MTL_HUD_ENABLED=1; fi
+
+bridge=$engine/lib/winbridge.dylib
+[ -f "$bridge" ] || die "window adapter missing, run bin/build-engine"
+exe=$(cd "$(dirname "$exe")" && pwd)/${exe##*/}
+
+# The Mac Steam library the bridge talks to.
+mac="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS"
+[ -f "${STEAM_COMPAT_CLIENT_INSTALL_PATH:-}/steamclient.dylib" ] || export STEAM_COMPAT_CLIENT_INSTALL_PATH="$mac"
+
+# First run: create the prefix. Then keep the Steam files in it up to date.
+c=$WINEPREFIX/drive_c; win=$engine/lib/wine
+if [ ! -f "$WINEPREFIX/.arrack-ready" ]; then
+    echo "arrack: setting up Windows for this game" >&2
+    # Normally a clone of the ready-made one from bin/build-engine, which takes a second.
+    if [ -d "$engine/template" ] && [ ! -e "$WINEPREFIX/system.reg" ]; then
+        rmdir "$WINEPREFIX" 2>/dev/null || die "unexpected files in $WINEPREFIX"
+        cp -cR "$engine/template" "$WINEPREFIX" 2>/dev/null || { rm -rf "$WINEPREFIX"; cp -R "$engine/template" "$WINEPREFIX"; }
+    fi
+    [ -f "$WINEPREFIX/system.reg" ] || DYLD_INSERT_LIBRARIES="$bridge" "$wine" wineboot --init >&2 || die "couldn't create the Windows folder"
+    "$engine/bin/wineserver" -w || true
+    [ -d "$c/windows/syswow64" ] || die "the Windows folder is incomplete"
+    touch "$WINEPREFIX/.arrack-ready"
+fi
+put() { # source, target
+    [ -f "$1" ] || die "engine file missing: $1, run bin/build-engine"
+    cmp -s "$1" "$2" || { mkdir -p "$(dirname "$2")"; cp -c "$1" "$2.new" 2>/dev/null || cp "$1" "$2.new"; mv -f "$2.new" "$2"; }
+}
+put "$win/x86_64-windows/lsteamclient.dll" "$c/windows/system32/lsteamclient.dll"
+put "$win/i386-windows/lsteamclient.dll" "$c/windows/syswow64/lsteamclient.dll"
+steam="$c/Program Files (x86)/Steam"
+for f in steam.exe steamclient.dll steamclient64.dll; do put "$engine/lib/winsteam/$f" "$steam/$f"; done
+
+# Set last: macOS strips DYLD_* from anything started through a system tool.
+cd "${ARRACK_CWD:-$(dirname "$exe")}"
+export DYLD_INSERT_LIBRARIES="$bridge${DYLD_INSERT_LIBRARIES:+:$DYLD_INSERT_LIBRARIES}"
+exec "$wine" 'C:\Program Files (x86)\Steam\steam.exe' "$exe" "$@"

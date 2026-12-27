@@ -1,0 +1,45 @@
+#!/bin/bash
+# Fetches Bison, Wine and Proton sources into deps/ and configures Wine for bin/build-bridge.
+# Run bin/build-engine first: it supplies the Windows compiler. Skips finished steps.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd); mkdir -p "$root/deps"; cd "$root/deps"
+[ -d "$root/engine/mingw/bin" ] || { echo "run bin/build-engine first" >&2; exit 1; }
+get() { # sha256 url
+    local f=${2##*/}; [ -f "$f" ] || { curl -fsSL -o "$f.part" "$2"; mv "$f.part" "$f"; }
+    echo "$1  $f" | shasum -a 256 -c -
+}
+get 9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2 https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz
+get b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz
+if [ ! -x bison/bin/bison ]; then
+    tar xf bison-3.8.2.tar.xz
+    ( cd bison-3.8.2 && ./configure --prefix="$root/deps/bison" --disable-nls && make -j8 && make install ) > bison.log 2>&1
+fi
+if [ ! -d proton/lsteamclient ]; then
+    git init -q proton
+    ( cd proton; git remote add origin https://github.com/ValveSoftware/Proton 2>/dev/null || true
+      git sparse-checkout set lsteamclient
+      git fetch -q --depth 1 --filter=blob:none origin 164e0ccd2ea2b1ec2e5d08dc97f65b184c2539ca; git checkout -q FETCH_HEAD )
+fi
+WORK=$PWD/proton TREE=$PWD/lsteamclient "$root/lsteamclient/fetch.sh"
+if [ ! -d wine ]; then
+    tar xf wine-11.23.tar.xz
+    python3 - <<'P'
+p = 'wine-11.23/configure'; s = open(p).read()
+for old, new in (("\nenable_localui\n", "\nenable_localui\nenable_lsteamclient\n"),
+                 ("\nwine_fn_config_makefile dlls/lz32 enable_lz32\n",
+                  "\nwine_fn_config_makefile dlls/lsteamclient enable_lsteamclient\nwine_fn_config_makefile dlls/lz32 enable_lz32\n")):
+    assert s.count(old) == 1, old
+    s = s.replace(old, new)
+open(p, 'w').write(s)
+P
+    mv wine-11.23 wine
+fi
+rsync -a lsteamclient/ wine/dlls/lsteamclient/
+# mingw goes last in PATH: it has its own clang.
+export PATH="$root/deps/bison/bin:$PATH:$root/engine/mingw/bin"
+mkdir -p wine-x64; cd wine-x64
+[ -f Makefile ] || ../wine/configure --enable-archs=i386,x86_64 --host=x86_64-apple-darwin --without-freetype --without-x \
+    --without-gstreamer --without-vulkan --without-gnutls --without-sdl --disable-tests \
+    CC='/usr/bin/clang -arch x86_64' CXX='/usr/bin/clang++ -arch x86_64' > ../configure.log 2>&1
+make -j8 dlls/ntdll/ntdll.so > ../ntdll.log 2>&1
+echo "==> ready for bin/build-bridge"

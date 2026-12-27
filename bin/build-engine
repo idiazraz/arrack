@@ -1,0 +1,25 @@
+#!/bin/bash
+# Unpacks downloads/ into engine/ and makes engine/run: Wine with DXMT and the window adapter.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bin/fetch-components
+unpack() { [ -d "engine/$1" ] || { mkdir -p "engine/$1.part"; tar xf "$2" -C "engine/$1.part" --strip-components="$3"; mv "engine/$1.part" "engine/$1"; }; }
+unpack wine downloads/wine-devel-*.tar.xz 0 & a=$!
+unpack dxmt downloads/dxmt-*.tar.gz 1 & b=$!
+unpack mingw downloads/llvm-mingw-*.tar.xz 1 & c=$!
+wait $a; wait $b; wait $c
+make build/winbridge.dylib winsteam
+rm -rf engine/run.part
+cp -cR "engine/wine/Wine Devel.app/Contents/Resources/wine" engine/run.part
+for d in x86_64-windows i386-windows x86_64-unix; do cp engine/dxmt/$d/* "engine/run.part/lib/wine/$d/"; done
+cp build/winbridge.dylib engine/run.part/lib/
+cp -R build/winsteam engine/run.part/lib/
+if [ -d build/bridge ]; then cp -R build/bridge/ engine/run.part/lib/wine/; else echo "note: no Steam bridge yet, see bin/build-bridge"; fi
+# Our patched builds, see patches/: fast sync (ntdll.so, wineserver) and split terrain draws (d3d11.dll).
+if [ -d build/patched ]; then cp -R build/patched/ engine/run.part/; else echo "note: no patched Wine/DXMT files, using the originals"; fi
+echo "==> preparing Windows, about a minute"
+WINEPREFIX="$PWD/engine/run.part/template" WINEDEBUG=-all WINEDLLOVERRIDES=winemenubuilder.exe=d engine/run.part/bin/wine wineboot --init > build/template.log 2>&1
+WINEPREFIX="$PWD/engine/run.part/template" engine/run.part/bin/wineserver -w
+[ -d engine/run.part/template/drive_c/windows/syswow64 ] || { echo "Windows setup failed, see build/template.log" >&2; exit 1; }
+rm -rf engine/run; mv engine/run.part engine/run
+echo "==> engine/run ready"

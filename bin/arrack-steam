@@ -1,0 +1,39 @@
+#!/bin/bash
+# Starts Steam with Steam Play switched on. Steam's own files aren't changed: quit Steam and
+# open Valve's app to go back.
+#   arrack-steam [--check] [--restart] [--open] [steam://link]
+# --open: if Steam already has Arrack, bring it forward. Exit 3 means it's running without.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+bundle="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam"; mac="$bundle/Contents/MacOS"
+log="$root/build/addon.log"; open=0 restart=0 link=
+die() { echo "arrack-steam: $*" >&2; exit 1; }
+[ -x "$mac/steam_osx" ] || die "Steam isn't installed, or hasn't been opened once yet"
+[ -f "$root/build/arrack-addon.dylib" ] && [ -x "$root/build/sendlink" ] || die "run 'make' first"
+[ -x "$root/engine/run/bin/wine" ] || die "run bin/build-engine first"
+for a in "$@"; do case "$a" in
+    --check) echo ready; exit 0 ;; --open) open=1 ;; --restart) restart=1 ;;
+    steam://*|steamlink://*) link=$a ;; *) die "unknown option $a" ;;
+esac; done
+running() { pgrep -x steam_osx | head -1; }
+pid=$(running || true)
+if [ -n "$pid" ] && [ $restart = 1 ]; then
+    "$root/build/sendlink" -g "$pid" steam://exit
+    for _ in $(seq 60); do [ -n "$(running || true)" ] || break; sleep 1; done
+    pid=$(running || true); [ -z "$pid" ] || die "Steam didn't quit, close it and try again"
+    sleep 1
+fi
+if [ -n "$pid" ]; then
+    [ $open = 1 ] || die "Steam is running, quit it first"
+    grep -qF "arrack[$pid]: ready" "$log" 2>/dev/null || exit 3
+    "$root/build/sendlink" "$pid" "${link:-steam://open/main}"; exit 0
+fi
+export ARRACK_LOG="$log"; : > "$log"
+export STEAM_EXTRA_COMPAT_TOOLS_PATHS="$root/addon/tools"
+app="$HOME/Applications/Arrack.app/Contents/MacOS/opener"
+if [ -x "$app" ]; then "$app" --make-default || true; export ARRACK_KEEP_LINKS=1; fi
+cd "$mac"
+# Started directly: system tools such as nohup strip DYLD_*.
+trap '' HUP
+DYLD_INSERT_LIBRARIES="$root/build/arrack-addon.dylib" ./steam_osx ${link:+"$link"} > "$root/build/steam.log" 2>&1 < /dev/null &
+echo "Steam started, add-on log: $log"

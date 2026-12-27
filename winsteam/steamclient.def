@@ -1,0 +1,13 @@
+EXPORTS
+  CreateInterface = lsteamclient.CreateInterface
+  Breakpad_SteamMiniDumpInit = lsteamclient.Breakpad_SteamMiniDumpInit
+  Breakpad_SteamSetAppID = lsteamclient.Breakpad_SteamSetAppID
+  Breakpad_SteamSetSteamID = lsteamclient.Breakpad_SteamSetSteamID
+  Breakpad_SteamWriteMiniDumpSetComment = lsteamclient.Breakpad_SteamWriteMiniDumpSetComment
+  Breakpad_SteamWriteMiniDumpUsingExceptionInfoWithBuildId = lsteamclient.Breakpad_SteamWriteMiniDumpUsingExceptionInfoWithBuildId
+  Steam_BGetCallback = lsteamclient.Steam_BGetCallback
+  Steam_FreeLastCallback = lsteamclient.Steam_FreeLastCallback
+  Steam_GetAPICallResult = lsteamclient.Steam_GetAPICallResult
+  Steam_ReleaseThreadLocalMemory = lsteamclient.Steam_ReleaseThreadLocalMemory
+  Steam_IsKnownInterface = lsteamclient.Steam_IsKnownInterface
+  Steam_NotifyMissingInterface = lsteamclient.Steam_NotifyMissingInterface

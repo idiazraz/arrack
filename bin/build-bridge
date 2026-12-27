@@ -1,0 +1,34 @@
+#!/bin/bash
+# Builds lsteamclient (Valve's Steam bridge with NotProton's macOS port) for x86_64 Macs.
+# Needs deps/wine-x64 configured. Output goes to build/bridge/.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
+export PATH="$root/deps/bison/bin:$PATH:$root/engine/mingw/bin"
+WORK="$root/deps/proton" TREE="$root/deps/lsteamclient" lsteamclient/fetch.sh
+rsync -a --checksum --delete deps/lsteamclient/ deps/wine/dlls/lsteamclient/
+cd deps/wine-x64
+d=dlls/lsteamclient src=../wine/dlls/lsteamclient jobs=${JOBS:-14}
+export d src
+export FLAGS="-arch x86_64 -mmacosx-version-min=15.0 -Werror=unguarded-availability-new -I$d -I$src -Iinclude -I../wine/include
+  -D__WINESRC__ -DSTEAM_API_EXPORTS -Dprivate=public -Dprotected=public -DWINE_UNIX_LIB -fPIC -fasynchronous-unwind-tables -g -O2"
+
+make -j"$jobs" $d/x86_64-windows/lsteamclient.dll $d/i386-windows/lsteamclient.dll > "$root/build/bridge-pe.log" 2>&1 & pe=$!
+
+cpps=$(sed -n 's/^[[:space:]]*\([A-Za-z0-9_]*\.cpp\)[[:space:]]*\\*[[:space:]]*$/\1/p' $src/Makefile.in)
+mkdir -p $d
+unix_rc=0
+echo "$cpps" | xargs -P "$jobs" -n 1 bash -c 'o=$d/${1%.cpp}.o
+  [ "$o" -nt "$src/$1" ] || /usr/bin/clang++ $FLAGS -c -o "$o" "$src/$1"' _ > "$root/build/bridge-unix.log" 2>&1 || unix_rc=$?
+pe_rc=0; wait $pe || pe_rc=$?
+[ $unix_rc = 0 ] || { echo "Mac half failed, see build/bridge-unix.log" >&2; exit 1; }
+[ $pe_rc = 0 ] || { echo "Windows half failed, see build/bridge-pe.log" >&2; exit 1; }
+
+objs=$(for c in $cpps; do echo "$d/${c%.cpp}.o"; done)
+/usr/bin/clang -arch x86_64 -mmacosx-version-min=15.0 -dynamiclib -o $d/lsteamclient.so \
+  -install_name @rpath/lsteamclient.so -Wl,-rpath,@loader_path/ $objs dlls/ntdll/ntdll.so -lc++ -Wl,-undefined,dynamic_lookup
+[ "$(lipo -archs $d/lsteamclient.so)" = x86_64 ]
+for a in x86_64 i386; do
+  mkdir -p "$root/build/bridge/$a-windows"; cp $d/$a-windows/lsteamclient.dll "$root/build/bridge/$a-windows/"
+done
+mkdir -p "$root/build/bridge/x86_64-unix"; cp $d/lsteamclient.so "$root/build/bridge/x86_64-unix/"
+echo "==> bridge built"; cd "$root"; ls -l build/bridge/*/*

@@ -1,0 +1,36 @@
+#!/bin/bash
+# Steam runs this as: run VERB GAME.exe [args...]
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+verb=${1:-}; [ $# -gt 0 ] && shift
+case "$verb" in run|waitforexitandrun) ;; *) echo "arrack: ignoring verb '$verb'" >&2; exit 0 ;; esac
+[ -n "${STEAM_COMPAT_DATA_PATH:-}" ] || { echo "arrack: STEAM_COMPAT_DATA_PATH is not set" >&2; exit 1; }
+export ARRACK_PREFIX="$STEAM_COMPAT_DATA_PATH/pfx" ARRACK_CWD="$PWD"
+mkdir -p "$STEAM_COMPAT_DATA_PATH"
+# Steam's launcher hides output, so keep the last run's log next to the prefix.
+if [ "$verb" = waitforexitandrun ]; then exec > "$STEAM_COMPAT_DATA_PATH/arrack.log" 2>&1
+    export ARRACK_FPS_LOG="$STEAM_COMPAT_DATA_PATH/arrack-fps.log"; : > "$ARRACK_FPS_LOG"
+    # Debugging aid: make a folder called "shaders" next to the prefix to save the game's shaders in it.
+    if [ -d "$STEAM_COMPAT_DATA_PATH/shaders" ]; then d="Z:$STEAM_COMPAT_DATA_PATH/shaders"; export DXMT_SHADER_DUMP_PATH="${d//\//\\}"; fi
+fi
+# Settings for one game: NAME=value lines in a file called "settings" next to its prefix.
+if [ -f "$STEAM_COMPAT_DATA_PATH/settings" ]; then
+    while IFS= read -r l || [ -n "$l" ]; do case "$l" in ARRACK_[A-Z]*=*|DXMT_[A-Z]*=*|WINEMSYNC=*) export "$l" ;; esac; done < "$STEAM_COMPAT_DATA_PATH/settings"
+fi
+# Before a game's first start, Steam asks for its install script to be run with a Windows program
+# that Steam for Mac doesn't include. Ours does the job.
+case "${1:-}" in */iscriptevaluator.exe)
+    exec > "$STEAM_COMPAT_DATA_PATH/arrack-setup.log" 2>&1
+    script=${2:-}; script="$(dirname "$1")/${script##*[\\/]}"
+    echo "arrack: setup script $script"; cat "$script" 2>/dev/null || true
+    if [ -z "${STEAM_COMPAT_INSTALL_PATH:-}" ]; then
+        apps=$(cd "$STEAM_COMPAT_DATA_PATH/../.." && pwd); id=${script##*_}; id=${id%.vdf}
+        name=$(sed -n 's/^[[:space:]]*"installdir"[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' "$apps/appmanifest_$id.acf" 2>/dev/null | head -1)
+        [ -z "$name" ] || STEAM_COMPAT_INSTALL_PATH="$apps/common/$name"
+        echo "arrack: install folder ${name:-not found}"
+    fi
+    export ARRACK_SETUP=1 ARRACK_INSTALLDIR="${STEAM_COMPAT_INSTALL_PATH:-}"
+    [ -f "$1" ] || set -- "${ARRACK_ENGINE:-$root/engine/run}/lib/winsteam/iscriptevaluator.exe" "$script" ;;
+esac
+echo "arrack: $verb $*"
+exec "$root/bin/arrack-run" --appid "${SteamAppId:-${STEAM_COMPAT_APP_ID:-0}}" "$@"

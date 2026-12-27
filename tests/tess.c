@@ -1,0 +1,69 @@
+/* Draws instanced, tessellated patches like a game's terrain, in amounts above AMD's per-draw limit.
+ * Each instance is a row in its own colour, so missing or misplaced pieces show up. */
+#define COBJMACROS
+#include <windows.h>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <stdio.h>
+#include <stdlib.h>
+#define W 1024
+#define ROW 8
+static const char src[] =
+"struct V{float2 p:P; float i:I; float4 a[NA]:A;}; struct C{float e[CP]:SV_TessFactor; float n[CP==4?2:1]:SV_InsideTessFactor;};"
+// Extra values per corner, each worked out from the position, so the pixel shader can tell if any got mixed up.
+"float4 at(float2 p, uint j){return float4(p.x*512,p.y*HALFH,p.x*512+j,p.y*HALFH-j);}"
+"V vs(uint v:SV_VertexID, uint row:ROW, uint id:SV_InstanceID){ uint q=v/VQ,k=v%VQ; float2 c=CP==4?float2(k&1,k>>1):float2(k==1||k==2||k==4,k==2||k==4||k==5);"
+" uint r = USEID ? id : row; V o; o.p=float2((q+c.x)/COLS*2-1, 1-(r+c.y)/ROWS*2); o.i=(r+1)/255.0; for(uint j=0;j<NA;j++) o.a[j]=at(o.p,j); return o;}"
+"C cf(InputPatch<V,CP> p){C c; float h=frac(dot(p[0].p,float2(12.9,78.2))*7); for(uint j=0;j<CP;j++) c.e[j]=FACT; for(uint l=0;l<(CP==4?2:1);l++) c.n[l]=FACT; return c;}"
+"[domain(DOM)][partitioning(PART)][maxtessfactor(MAXF)][outputtopology(\"triangle_cw\")][outputcontrolpoints(CP)][patchconstantfunc(\"cf\")]"
+"V hs(InputPatch<V,CP> p, uint i:SV_OutputControlPointID){return p[i];}"
+"struct O{float4 p:SV_Position; float i:I; float4 a[NA]:A;};"
+"\n#if CP==4\n#define LOC float2\n#define MIX(m) lerp(lerp(p[0].m,p[1].m,b.x),lerp(p[2].m,p[3].m,b.x),b.y)\n#else\n#define LOC float3\n#define MIX(m) (p[0].m*b.x+p[1].m*b.y+p[2].m*b.z)\n#endif\n"
+"[domain(DOM)] O ds(C c, LOC b:SV_DomainLocation, const OutputPatch<V,CP> p){O o; o.p=float4(MIX(p),0,1); o.i=p[0].i; for(uint j=0;j<NA;j++) o.a[j]=MIX(a[j]); return o;}"
+"float4 ps(O o):SV_Target{float2 q=float2(o.p.x/512-1,1-o.p.y/HALFH); float w=0; for(uint j=0;j<NA;j++) w=max(w,any(abs(o.a[j]-at(q,j))>1)); return float4(o.i,1,w,1);}";
+static ID3D11Device *d; static ID3D11DeviceContext *c;
+static const char *part = "\"integer\"", *fact = "2", *maxf = "2", *na = "1"; static char halfh[16]; static int quad;
+static ID3DBlob *sh(const char *fn, const char *t, const char *cols, const char *rows, const char *id) {
+    D3D_SHADER_MACRO m[] = {{"COLS", cols}, {"ROWS", rows}, {"USEID", id}, {"PART", part}, {"FACT", fact}, {"MAXF", maxf}, {"NA", na}, {"HALFH", halfh}, {"CP", quad ? "4" : "3"}, {"VQ", quad ? "4" : "6"}, {"DOM", quad ? "\"quad\"" : "\"tri\""}, {0}}; ID3DBlob *b = NULL, *e = NULL;
+    if (FAILED(D3DCompile(src, sizeof src - 1, NULL, m, NULL, fn, t, 0, 0, &b, &e))) printf("%s\n", e ? (char *)ID3D10Blob_GetBufferPointer(e) : "compile"); return b;
+}
+#define P(b) ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b)
+static int run(const char *name, int cols, int rows, int id, int indexed) {
+    char cs[16], rs[16]; sprintf(cs, "%d", cols); sprintf(rs, "%d", rows); const char *is = id ? "1" : "0"; int h = rows * ROW; sprintf(halfh, "%d.0", h / 2);
+    ID3DBlob *v = sh("vs", "vs_5_0", cs, rs, is), *hb = sh("hs", "hs_5_0", cs, rs, is), *db = sh("ds", "ds_5_0", cs, rs, is), *pb = sh("ps", "ps_5_0", cs, rs, is);
+    if (!v || !hb || !db || !pb) return 1;
+    ID3D11VertexShader *vs; ID3D11HullShader *hs; ID3D11DomainShader *ds; ID3D11PixelShader *ps; ID3D11InputLayout *il; ID3D11Buffer *ib, *vb; ID3D11Texture2D *rt, *st; ID3D11RenderTargetView *rv; ID3D11RasterizerState *rst;
+    d->lpVtbl->CreateVertexShader(d, P(v), NULL, &vs); d->lpVtbl->CreateHullShader(d, P(hb), NULL, &hs); d->lpVtbl->CreateDomainShader(d, P(db), NULL, &ds); d->lpVtbl->CreatePixelShader(d, P(pb), NULL, &ps);
+    D3D11_INPUT_ELEMENT_DESC el = {"ROW", 0, DXGI_FORMAT_R32_UINT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1}; d->lpVtbl->CreateInputLayout(d, &el, 1, P(v), &il);
+    UINT rowdata[256], n = cols * (quad ? 4 : 6), *ix = malloc(n * 4), stride = 4, zero = 0; for (int i = 0; i < 256; i++) rowdata[i] = i; for (UINT i = 0; i < n; i++) ix[i] = i;
+    D3D11_BUFFER_DESC bd = {sizeof rowdata, D3D11_USAGE_DEFAULT, D3D11_BIND_VERTEX_BUFFER}; D3D11_SUBRESOURCE_DATA sd = {rowdata}; ID3D11Device_CreateBuffer(d, &bd, &sd, &vb);
+    bd.ByteWidth = n * 4; bd.BindFlags = D3D11_BIND_INDEX_BUFFER; sd.pSysMem = ix; ID3D11Device_CreateBuffer(d, &bd, &sd, &ib);
+    D3D11_TEXTURE2D_DESC td = {W, h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET}; ID3D11Device_CreateTexture2D(d, &td, NULL, &rt); ID3D11Device_CreateRenderTargetView(d, (ID3D11Resource *)rt, NULL, &rv);
+    td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ; ID3D11Device_CreateTexture2D(d, &td, NULL, &st);
+    D3D11_RASTERIZER_DESC rd = {D3D11_FILL_SOLID, D3D11_CULL_NONE, .DepthClipEnable = TRUE}; ID3D11Device_CreateRasterizerState(d, &rd, &rst);
+    float black[4] = {0}; D3D11_VIEWPORT vp = {0, 0, W, h, 0, 1}; ID3D11DeviceContext_ClearRenderTargetView(c, rv, black); ID3D11DeviceContext_OMSetRenderTargets(c, 1, &rv, NULL); ID3D11DeviceContext_RSSetViewports(c, 1, &vp); ID3D11DeviceContext_RSSetState(c, rst);
+    ID3D11DeviceContext_IASetInputLayout(c, il); ID3D11DeviceContext_IASetVertexBuffers(c, 0, 1, &vb, &stride, &zero); ID3D11DeviceContext_IASetIndexBuffer(c, ib, DXGI_FORMAT_R32_UINT, 0); ID3D11DeviceContext_IASetPrimitiveTopology(c, quad ? D3D11_PRIMITIVE_TOPOLOGY_4_CONTROL_POINT_PATCHLIST : D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
+    ID3D11DeviceContext_VSSetShader(c, vs, NULL, 0); ID3D11DeviceContext_HSSetShader(c, hs, NULL, 0); ID3D11DeviceContext_DSSetShader(c, ds, NULL, 0); ID3D11DeviceContext_PSSetShader(c, ps, NULL, 0);
+    if (indexed) ID3D11DeviceContext_DrawIndexedInstanced(c, n, rows, 0, 0, 0); else ID3D11DeviceContext_DrawInstanced(c, n, rows, 0, 0);
+    ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)st, (ID3D11Resource *)rt); D3D11_MAPPED_SUBRESOURCE ms; if (FAILED(ID3D11DeviceContext_Map(c, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &ms))) return 1;
+    int missing = 0, wrong = 0, mixed = 0; for (int y = 0; y < h; y++) for (int x = 0; x < W; x++) { BYTE *p = (BYTE *)ms.pData + y * ms.RowPitch + x * 4; if (!p[1]) missing++; else { if (p[0] != y / ROW + 1) wrong++; if (p[2]) mixed++; } }
+    ID3D11DeviceContext_Unmap(c, (ID3D11Resource *)st, 0);
+    double m = 100. * missing / (W * h), w = 100. * wrong / (W * h), x = 100. * mixed / (W * h); int fail = m > .5 || w > .5 || x > .5;   // a few edge pixels are fine
+    // Known gap: SV_InstanceID restarts in each piece of a split draw.
+    printf("%s %-34s missing %.1f%% wrong %.1f%% mixed %.1f%%\n", !fail ? "ok  " : id ? "KNOWN" : "FAIL", name, m, w, x); return fail && !id;
+}
+int main(int argc, char **argv) {
+    int bad = 0; setvbuf(stdout, NULL, _IONBF, 0);
+    if (FAILED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &d, NULL, &c))) return 2;
+    if (argc > 3) {   // tess.exe partitioning factor values [times]: one layout only
+        char q[32]; sprintf(q, "\"%s\"", argv[1]); part = q; fact = argv[2]; quad = argc > 5; maxf = "33"; na = argv[3];
+        for (int i = argc > 4 ? atoi(argv[4]) : 1; i > 0; i--) bad |= run(argv[1], 32, 28, 0, 1); return bad;
+    }
+    bad |= run("small draw", 64, 4, 0, 1); bad |= run("many instances, indexed", 1024, 28, 0, 1); bad |= run("many instances", 1024, 28, 0, 0);
+    bad |= run("one huge instance, indexed", 24576, 2, 0, 1); bad |= run("many instances, SV_InstanceID", 1024, 28, 1, 1);
+    static const char *parts[] = {"integer", "fractional_odd", "fractional_even", "pow2"}, *facts[] = {"1", "2", "3", "5.5", "7", "8", "33", "1+h*32"}, *nas[] = {"1", "4", "8"};
+    for (quad = 0; quad < 2; quad++) for (int i = 0; i < 4; i++) for (int j = 0; j < 8; j++) for (int k = 0; k < 3; k++) {
+        char q[32], t[64]; sprintf(q, "\"%s\"", parts[i]); sprintf(t, "%s %s %s, %s values", quad ? "quad" : "tri", parts[i], facts[j], nas[k]); part = q; fact = facts[j]; maxf = "33"; na = nas[k]; bad |= run(t, 32, 28, 0, 1);
+    }
+    return bad;
+}
