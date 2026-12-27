@@ -24,7 +24,7 @@ Hackintoshes included. No CrossOver, free and open source.
 > - **Your account:** Arrack changes the Steam client's code in memory while it runs. That could break Valve's rules, and
 >   online games can ban accounts for running in unusual ways. Use it at your own risk.
 >
->   However, Valve is quite cool, and our lord Gaben surely would love this shit, I hope. 1 billion yachts for Gaben 🛥️
+>   However, Valve is quite cool, and our lord Gaben at gaben@valvesoftware.com surely would love this shit, I hope. 1 billion yachts for Gaben 🛥️
 > - **Freezes:** the graphics driver has frozen and reset during long sessions, and the cause isn't known yet. Save your work first.
 
 ## Guides
@@ -73,7 +73,7 @@ it's called arrack because arrack is a southeast asian spirit and this runs on w
 
 ## Credits
 
-Arrack stands on other people's work:
+**Arrack is built on top of many stolen codes.**
 
 - **[Wine](https://www.winehq.org)**, in [Gcenx's Mac build](https://github.com/Gcenx/macOS_Wine_builds) (LGPL-2.1 or later)
 - **[DXMT](https://github.com/3Shain/dxmt)** by Feifan He (LGPL-2.1 or later)
@@ -82,6 +82,8 @@ Arrack stands on other people's work:
 - **[Blacksmith](https://github.com/frumplethrall/Blacksmith.vineyard)**, for fast sync (LGPL-2.1)
 - **[llvm-mingw](https://github.com/mstorsjo/llvm-mingw)**, the Windows compiler
 - **[Madeira](https://github.com/willfaust/Madeira)**, for the inspiration, and for pointing us to two DXMT bugs
+- **[MAC-TONIUM](https://github.com/N1rt0nG1thub/MAC-TONIUM)** by N1rt0nG1thub (MIT), for the [launcher ideas](docs/launcher.md) we plan to use: the game
+  library, the anti-cheat warning, the log reader and the Hackintosh check
 
 **Licences:** our own code is under [GPL-3.0](LICENSE). The patches to Wine and DXMT are under
 [LGPL-2.1 or later](LICENSES/LGPL-2.1.txt). `lsteamclient` is under Valve's Steamworks SDK licence, so it isn't in this
