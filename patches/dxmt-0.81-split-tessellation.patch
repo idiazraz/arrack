@@ -26,7 +26,7 @@ index 9c4b6f3..ac64f2f 100644
  
  #if defined(__LP64__) || defined(_WIN64)
 diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
-index d2ef5d4..9c539b8 100644
+index d2ef5d4..2165373 100644
 --- a/src/d3d11/d3d11_context_impl.cpp
 +++ b/src/d3d11/d3d11_context_impl.cpp
 @@ -31,6 +31,7 @@
@@ -324,7 +324,44 @@ index d2ef5d4..9c539b8 100644
      InvalidateCurrentPass();
      auto &props = pDepthStencilView->description();
  
-@@ -4854,6 +4918,55 @@ public:
+@@ -4677,9 +4741,28 @@ public:
+     Desc.SampleCount = state_.OutputMerger.SampleCount;
+   }
+ 
++  /**
++  Tessellation and geometry pipelines read the index buffer themselves, so they are built for one index format.
++  The current one can only stay if this draw uses the same.
++  */
++  template <bool IndexedDraw>
++  void
++  CheckMeshIndexFormat() {
++    auto format = SM50_INDEX_BUFFER_FORMAT_NONE;
++    if constexpr (IndexedDraw)
++      format = state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? SM50_INDEX_BUFFER_FORMAT_UINT32
++                                                                               : SM50_INDEX_BUFFER_FORMAT_UINT16;
++    if (mesh_index_format_ == format)
++      return;
++    mesh_index_format_ = format;
++    InvalidateRenderPipeline();
++  }
++  SM50_INDEX_BUFFER_FORMAT mesh_index_format_ = SM50_INDEX_BUFFER_FORMAT_NONE;
++
+   template <bool IndexedDraw>
+   DrawCallStatus
+   FinalizeTessellationRenderPipeline() {
++    CheckMeshIndexFormat<IndexedDraw>();
+     if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady)
+       return DrawCallStatus::Tessellation;
+     auto HS = GetManagedShader<PipelineStage::Hull>();
+@@ -4761,6 +4844,7 @@ public:
+   template <bool IndexedDraw>
+   DrawCallStatus
+   FinalizeGeometryRenderPipeline() {
++    CheckMeshIndexFormat<IndexedDraw>();
+     if (cmdbuf_state == CommandBufferState::GeometryRenderPipelineReady)
+       return DrawCallStatus::Geometry;
+     if (!SwitchToRenderEncoder()) {
+@@ -4854,6 +4938,55 @@ public:
      return DrawCallStatus::Ordinary;
    }
  
@@ -380,7 +417,7 @@ index d2ef5d4..9c539b8 100644
    template <bool IndexedDraw>
    DrawCallStatus
    PreDraw() {
-@@ -4948,6 +5061,8 @@ public:
+@@ -4948,6 +5081,8 @@ public:
          cmd.rect_count = scissors.size();
        });
      }
@@ -697,6 +734,21 @@ index 0000000..686cd81
 +};
 +
 +} // namespace dxmt
+diff --git a/src/dxmt/dxmt_binding_set.hpp b/src/dxmt/dxmt_binding_set.hpp
+index ad9256d..1cdf053 100644
+--- a/src/dxmt/dxmt_binding_set.hpp
++++ b/src/dxmt/dxmt_binding_set.hpp
+@@ -136,8 +136,9 @@ public:
+       }
+     } else {
+       bound.set(slot, true);
+-      this->hazard.set(slot, hazard);
+     }
++    // The new element may be writable where the old one wasn't, or the reverse.
++    this->hazard.set(slot, hazard);
+     // new (storage.data() + slot) Element(std::forward<Element>(element));
+     // std::construct_at(storage.data() + slot, std::forward<Element>(element));
+     // idk why placement construction kills performance
 diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
 index 7b29f1e..ce3cf05 100644
 --- a/src/dxmt/dxmt_context.cpp

@@ -10,9 +10,13 @@ The DXMT patch has grown past its name:
 
 - splits large tessellated draws, which AMD cards otherwise draw with pieces missing
 - images uploaded when a batch is full are no longer lost
+- an image leaves its slot when it becomes the target, even if the slot held a read-only image before
+- tessellated and geometry shader draws follow a switch between 16-bit, 32-bit and no indices
 - `ClearView` stays inside the target; plain `SetConstantBuffers` resets an earlier offset
 - unbound UAV slots are passed on, and runaway shader loops are limited and logged
 - debugging aids: a frame recorder (`DXMT_TRACE_PATH`) and names for render passes (`DXMT_LABEL_PASSES=1`)
+
+The slot and index fixes were found through Madeira, which has its own versions. `tests/rebind.c` checks both.
 
 There is no script for building them yet. Built files go in `build/patched/`, laid out like `engine/run/`
 (for example `build/patched/lib/wine/x86_64-windows/d3d11.dll`), and `bin/build-engine` copies them in.
