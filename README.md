@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-  <a href="docs/install.md"><img src="https://img.shields.io/badge/Install-step%20by%20step-F57C12?style=for-the-badge" alt="Install guide"></a>
+  <a href="docs/install.md"><img src="docs/assets/badge-install.svg" alt="Install guide"></a>
   &nbsp;
-  <img src="https://img.shields.io/badge/macOS%2015+-Intel%20%26%20AMD-A81E0C?style=for-the-badge" alt="macOS 15 or later, Intel and AMD">
+  <img src="docs/assets/badge-macos.svg" alt="macOS 15 or later, Intel and AMD">
   &nbsp;
-  <img src="https://img.shields.io/badge/Status-early%20alpha-5A2A14?style=for-the-badge" alt="Status: early alpha">
+  <img src="docs/assets/badge-status.svg" alt="Status: early alpha">
   &nbsp;
-  <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-GPL--3.0-333333?style=for-the-badge" alt="Licence: GPL-3.0"></a>
+  <a href="LICENSE"><img src="docs/assets/badge-licence.svg" alt="Licence: GPL-3.0"></a>
 </p>
 
 **Arrack puts Install and Play buttons on Windows games in the normal Mac Steam client.** For Intel and AMD Macs,
