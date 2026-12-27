@@ -45,7 +45,7 @@ Hackintoshes included. No CrossOver, free and open source.
 | 🟢 **Install and Play buttons** | for Windows games in Mac Steam |
 | 🟢 **Steam features in games** | 64-bit and 32-bit |
 | 🟡 **DirectX 11** | World of Tanks is playable, with menu glitches and rare freezes |
-| 🔴 **DirectX 12** | not working |
+| 🟠 **DirectX 12** | in the works: small tests draw correctly on an AMD card, no games yet, and not in the repo yet |
 | 🔴 **Kernel anti-cheat** | not working, and Arrack will never try to get around it |
 | ⚪ **Apple Silicon** | not supported, use [NotProton](https://github.com/NotProtonNot/NotProton) |
 
