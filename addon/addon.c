@@ -31,8 +31,16 @@
 typedef void *(*find_tool_fn)(void *, uint32_t);
 typedef const void *(*find_mapping_fn)(void *, uint32_t);
 typedef uint32_t (*platforms_fn)(void *, uint32_t);
+typedef void (*ensure_cache_fn)(void *);
+typedef void *(*get_app_info_fn)(void *, uint32_t, int);
+typedef bool (*mac64_fn)(void *, int32_t);
 static find_tool_fn orig_find_tool; static find_mapping_fn find_mapping; static platforms_fn valid_platforms;
 static uintptr_t manager_vtable;
+static uintptr_t *engine_slot;
+static uint32_t cache_offset;
+static ensure_cache_fn ensure_cache;
+static get_app_info_fn get_app_info;
+static mac64_fn mac64_ok;
 
 static void note(const char *fmt, ...) {
     const char *path = getenv("ARRACK_LOG"); FILE *f = path ? fopen(path, "a") : stderr;
@@ -61,10 +69,21 @@ static void *our_tool(uint8_t *mgr) {
     return legacy;
 }
 
-static bool use_windows_build(uint32_t app, uint32_t os) {
+static bool has_usable_mac_build(uint32_t app) {
+    if (mac64_ok && engine_slot && *engine_slot && ensure_cache && get_app_info) {
+        void *cache = (void *)(*engine_slot + cache_offset);
+        ensure_cache(cache);
+        void *info = get_app_info(cache, app, 1);
+        if (info) return mac64_ok(info, -82); // k_eOSTypeMacOS1015 (64-bit macOS)
+    }
+    // Fallback if Steam's internal app-cache layout changed.
+    return app != 235460 && app != 550;
+}
+
+static bool use_windows_build(uint32_t app, uint32_t os, bool mac_usable) {
+    (void)app;
     if (os == ~0u || !(os & OS_WINDOWS)) return false;
-    // Metal Gear Rising ships an i386 Mac launcher that fails with OS error 86.
-    return !(os & OS_MAC) || app == 235460;
+    return !(os & OS_MAC) || !mac_usable;
 }
 
 static void *find_tool(void *mgr, uint32_t app) {
@@ -72,7 +91,9 @@ static void *find_tool(void *mgr, uint32_t app) {
     if (tool || !app || !((uint8_t *)mgr)[ENABLED_OFF]) return tool;
     if (find_mapping(mgr, app)) return NULL;            // the user made a choice for this game
     uint32_t os = valid_platforms(mgr, app);
-    if (!use_windows_build(app, os)) return NULL;
+    if (os == ~0u || !(os & OS_WINDOWS)) return NULL;
+    bool mac_usable = (os & OS_MAC) ? has_usable_mac_build(app) : false;
+    if (!use_windows_build(app, os, mac_usable)) return NULL;
     static bool told; void *ours = our_tool(mgr);
     if (!told) { told = true; note("first Windows fallback %u: %s", app, ours ? "using Arrack" : "Arrack tool not registered"); }
     return ours;
@@ -129,6 +150,7 @@ int arrack_patch(const struct mach_header_64 *mh, intptr_t slide) {
     uintptr_t map = ark_func_by_string(&im, "FindMapping: Invalid unAppID == k_nAppIdAll, use GetWildcardMapping().");
     uintptr_t plat = ark_func_by_string(&im, "AppID %u does not advertise linux as a supported platform, but a linux specific depot is present.\n");
     uintptr_t wild = ark_func_by_string(&im, "GetWildcardMapping: Invalid unAppID k_nAppIdAll");
+    uintptr_t mac64 = ark_func_by_string(&im, "macos64");
     uintptr_t vt = vtable_of(&im, "14CCompatManager");
     ark_func(&im, en, &e_en); ark_func(&im, find, &e_find); ark_func(&im, map, &e_map); ark_func(&im, plat, &e_plat); ark_func(&im, wild, &e_wild);
     free(im.funcs);
@@ -172,12 +194,37 @@ int arrack_patch(const struct mach_header_64 *mh, intptr_t slide) {
         note("Steam unchanged after a protection failure");
         return 0;
     }
+    if (mac64 >= text && mac64 < text + im.text_size && e_plat >= plat + 0x3a) {
+        const uint8_t *pb = (const uint8_t *)plat;
+        if (pb[0x13] == 0x48 && pb[0x14] == 0x8d && pb[0x15] == 0x05 &&
+            pb[0x1a] == 0x41 && pb[0x1b] == 0xbe &&
+            !memcmp(pb + 0x20, "\x4c\x03\x30\x4c\x89\xf7\xe8", 7) &&
+            !memcmp(pb + 0x2b, "\x4c\x89\xf7\x89\xde\xba\x01\x00\x00\x00\xe8", 11)) {
+            int32_t disp_eng = 0, rel_ens = 0, rel_get = 0; uint32_t coff = 0;
+            memcpy(&disp_eng, pb + 0x16, 4);
+            memcpy(&coff, pb + 0x1c, 4);
+            memcpy(&rel_ens, pb + 0x27, 4);
+            memcpy(&rel_get, pb + 0x36, 4);
+            uintptr_t eng = plat + 0x1a + (intptr_t)disp_eng;
+            uintptr_t ens = plat + 0x2b + (intptr_t)rel_ens;
+            uintptr_t get = plat + 0x3a + (intptr_t)rel_get;
+            if (ens >= text && ens < text + im.text_size && get >= text && get < text + im.text_size) {
+                engine_slot = (uintptr_t *)eng;
+                cache_offset = coff;
+                ensure_cache = (ensure_cache_fn)ens;
+                get_app_info = (get_app_info_fn)get;
+                mac64_ok = (mac64_fn)mac64;
+            }
+        }
+    }
+    note("obsolete 32-bit Mac fallback: %s", mac64_ok ? "Steam macos64 check" : "fallback app list");
     note("ready: enabled query at 0x%lx, tool lookup at 0x%lx", getter - slide, find - slide);
     return 1;
 }
 
 #ifdef ARRACK_TESTING
-bool arrack_test_windows(uint32_t app, uint32_t os) { return use_windows_build(app, os); }
+bool arrack_test_windows(uint32_t app, uint32_t os, bool mac_usable) { return use_windows_build(app, os, mac_usable); }
+int arrack_test_mac64_ready(void) { return mac64_ok != NULL && engine_slot != NULL && ensure_cache != NULL && get_app_info != NULL; }
 void *arrack_test_our_tool(void *mgr) { return our_tool(mgr); }
 uintptr_t arrack_test_vtable(void) { return manager_vtable; }
 #endif

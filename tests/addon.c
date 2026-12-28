@@ -12,13 +12,15 @@
 extern int arrack_patch(const struct mach_header_64 *, intptr_t);
 static int bad; static void ok(int c, const char *w) { printf("%s  %s\n", c ? "ok  " : "FAIL", w); bad += !c; }
 int main(int c, char **v) {
-    extern bool arrack_test_windows(uint32_t, uint32_t);
+    extern bool arrack_test_windows(uint32_t, uint32_t, bool);
+    extern int arrack_test_mac64_ready(void);
     const uint32_t windows = 1, mac = 2, mgrr = 235460;
-    ok(arrack_test_windows(mgrr, windows | mac), "Metal Gear Rising uses Windows despite its obsolete Mac port");
-    ok(!arrack_test_windows(mgrr, mac) && !arrack_test_windows(mgrr, 0) &&
-       !arrack_test_windows(mgrr, UINT32_MAX), "require known Windows availability");
-    ok(!arrack_test_windows(480, windows | mac), "other Mac games keep their native build");
-    ok(arrack_test_windows(480, windows), "Windows-only fallback still works");
+    ok(arrack_test_windows(mgrr, windows | mac, false), "obsolete 32-bit Mac port falls back to Windows");
+    ok(arrack_test_windows(550, windows | mac, false), "Left 4 Dead 2 falls back to Windows when Mac build is obsolete");
+    ok(!arrack_test_windows(mgrr, mac, false) && !arrack_test_windows(mgrr, 0, false) &&
+       !arrack_test_windows(mgrr, UINT32_MAX, false), "require known Windows availability");
+    ok(!arrack_test_windows(480, windows | mac, true), "usable 64-bit Mac games keep their native build");
+    ok(arrack_test_windows(480, windows, false), "Windows-only fallback still works");
     extern void *arrack_test_our_tool(void *);
     uint8_t *tmgr = calloc(1, 0x1000), *tools = calloc(2, 0x140);
     *(uint8_t **)(tmgr + 0x320) = tools; *(int *)(tmgr + 0x330) = 2;
@@ -45,6 +47,7 @@ int main(int c, char **v) {
     }
     // Successful revalidation also checks that the original enabled query was restored.
     ok(arrack_patch(mh, slide) == 1, "both changes applied");
+    ok(arrack_test_mac64_ready(), "obsolete 32-bit Mac detector resolved against steamclient.dylib");
     ok(memcmp(before, (void *)find, 15) != 0, "tool lookup redirected");
     ok(arrack_patch(mh, slide) == 0, "a second attempt sees changed code and refuses");
     // The vtable address, as the add-on recorded it, comes from the exported test accessor.

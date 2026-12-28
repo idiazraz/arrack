@@ -3,7 +3,7 @@
 <img src="assets/how-it-works.svg" alt="Steam, then Arrack, then Wine, then DXMT, then your graphics card" width="100%">
 
 1. **`addon/`** is loaded into Steam and turns on the Steam Play code that the Mac client contains but leaves off. It checks
-   Steam's code first and does nothing if an update changed it.
+   Steam's code first and does nothing if an update changed it. It also uses Steam's `macos64` check to fall back to Windows for obsolete 32-bit Mac ports while leaving 64-bit Mac games native.
 2. **`addon/tools/arrack/run`** and **`bin/arrack-run`** start the game in its own Windows folder.
 3. **`winsteam/`** has a small stand-in for Windows Steam, and runs games' install scripts.
 4. **`src/`** joins DXMT to Wine's windows, and adds the keyboard, sound and logging parts.

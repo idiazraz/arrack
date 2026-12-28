@@ -33,6 +33,9 @@ export STEAM_COMPAT_CLIENT_INSTALL_PATH="$t/steam"
 mkdir -p "$t/steam/logs"
 printf '%s\n' '[2026-12-28 14:03:30] [AppID 620] Skipping download of file PRIVATE to our platform, failed to resolve path' > "$t/steam/logs/cloud_log.txt"
 out=$("$here/bin/check-cloud" 62); has "cloud ID exact match" "No matching errors"
+out=$(STEAM_COMPAT_CLIENT_INSTALL_PATH="$t/steam/Steam.AppBundle/Steam/Contents/MacOS" "$here/bin/check-cloud" 620); status=$?
+has "cloud log fallback from AppBundle" "1 unresolved download"
+n=$((n+1)); if [ "$status" != 1 ] || [[ $out == *PRIVATE* ]]; then echo "FAIL cloud fallback status or privacy"; bad=$((bad+1)); fi
 printf '%s\n' '[2026-12-28 14:03:31] [AppID 621]     Skipping rule 4 because ResolvePath (WinAppDataLocal, PRIVATE) failed' '[2026-12-28 14:03:32] [AppID 621] Successfully synced to ChangeNumber 0' >> "$t/steam/logs/cloud_log.txt"
 out=$("$here/bin/check-cloud" 621); status=$?
 has "skipped cloud rule despite reported sync" "1 skipped sync rules"

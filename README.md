@@ -18,7 +18,7 @@ I just wanted to click **Play** without rebooting. Arrack brings **Install** and
 
 **Tested on one x86 Mac.** Ori and the Will of the Wisps averaged **63 fps** during 30 seconds of opening gameplay in DirectX 11. World of Tanks is playable with menu glitches and occasional freezes. The Shadow of the Tomb Raider demo finished its benchmark at **about 60 fps** at 1920×1080 windowed on a Radeon RX 6800 XT. That took a [separate experimental DirectX 12 build](docs/dx12.md).
 
-[Screenshots](#screenshots) · [Check compatibility](#what-works) · [Build from source](docs/install.md) · [Report a game result](https://github.com/idiazraz/arrack/issues/new?template=game-report.md)
+[Screenshots](#screenshots) · [Check compatibility](docs/compatibility.md) · [Build from source](docs/install.md) · [Report a game result](https://github.com/idiazraz/arrack/issues/new?template=game-report.md)
 
 <p align="center">
   <img src="docs/assets/how-it-works.svg" alt="Steam, then Arrack, then Wine, then DXMT, then your graphics card" width="100%">

@@ -42,7 +42,7 @@ The separate `bin/build-dx12` command builds the experimental DirectX 12 engine.
 After [setup](install.md), start Steam through Arrack. When `engine/patched` is built, it
 already includes the fix and is used automatically. Otherwise, first launch runs `bin/build-mgrr`
 to clone `engine/run` into `engine/mgrr` with only `wow64cpu.dll` replaced.
-Steam may replace the obsolete 32-bit Mac port with Windows files. Explicit compatibility
+Arrack's add-on detects obsolete 32-bit Mac ports generically via Steam's `macos64` check (covering Metal Gear Rising, Left 4 Dead 2, and similar titles automatically). Steam may replace an obsolete 32-bit Mac port with Windows files. Explicit compatibility
 choices and custom engines still take priority. Keep a backup of saves before switching platforms.
 
 The game uses Direct3D 9 through WineD3D. On the test x86 Mac setup, OpenGL calls

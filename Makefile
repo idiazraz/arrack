@@ -29,6 +29,7 @@ test: all
 	bash -n bin/arrack-run
 	build/audio-policy
 	tests/run.sh
+	tests/compat.sh
 # Needs the unpacked engine. Shows a small window for 4 seconds.
 test-gpu: all build/capture.dylib build/d3d11.exe
 	tests/gpu.sh

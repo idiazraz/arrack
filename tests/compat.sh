@@ -1,0 +1,55 @@
+#!/bin/bash
+# Unit checks for bin/test-game parsers, privacy redaction, and markdown rendering.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+python3 -m py_compile "$here/bin/test-game"
+python3 - "$here/bin/test-game" "$t" <<'PY'
+import importlib.util, json
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+import sys
+
+spec = importlib.util.spec_from_loader("test_game", SourceFileLoader("test_game", sys.argv[1]))
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+tmp = Path(sys.argv[2])
+
+fps = mod.parse_fps_log("100 60.0 18.5 0\n101 120.0 10.2 1\n")
+assert fps == {"samples": 2, "avg_fps": 90.0, "min_fps": 60.0, "max_fps": 120.0, "worst_frame_ms": 18.5, "sound_gaps": 1}, fps
+
+alog = mod.parse_arrack_log(
+    "arrack: engine=/Users/alice/Arrack/engine/patched\n"
+    "arrack: kept existing users/steamuser untouched (2 conflict(s) with users/alice)\n"
+    "info:  Using feature level D3D_FEATURE_LEVEL_11_0\n"
+    "Unhandled exception at /Users/alice/secret 76561198000000001\n"
+    "steam.exe: game finished, exit code 0\n"
+)
+assert alog["engine"] == "patched"
+assert alog["graphics_api"] == "DX11 (DXMT)"
+assert alog["cloud_conflicts"] == 2
+assert alog["exit_code"] == 0
+assert alog["error_highlights"] and "alice" not in alog["error_highlights"][0] and "76561198000000001" not in alog["error_highlights"][0]
+
+cloud = mod.parse_cloud_delta([
+    "[2026] [AppID 550] Download OK for file SECRET",
+    "[2026] [AppID 550] Skipping download of file SECRET to our platform, failed to resolve path",
+    "[2026] [AppID 550] YldWriteCacheDirectoryToFile - empty vector, deleting '~/remotecache.vdf'",
+    "[2026] [AppID 550] deleting file SECRET",
+], 550)
+assert cloud == {"cloud_downloaded": 1, "cloud_unresolved": 1, "cloud_persisted": 0, "cloud_deleted": 1}, cloud
+
+db = tmp / "compat.json"; md = tmp / "compat.md"
+mod.upsert_db(db, md, {
+    "appid": 550, "name": "Demo", "status": "rendered", "verification": "startup",
+    "engine": "patched", "graphics_api": "DX11 (DXMT)", "avg_fps": 60.0,
+    "worst_frame_ms": 20.0, "sound_gaps": 0, "cloud_downloaded": 1,
+    "cloud_unresolved": 0, "cloud_conflicts": 0, "cloud_deleted": 0,
+    "gpu_resets_delta": 0, "notes": "Path /Users/alice/foo",
+}, {"cpu": "TestCPU", "gpu": "TestGPU", "macos": "26"})
+text = md.read_text()
+assert "Demo" in text and "alice" not in text and "TestGPU" in text
+print("ok   test-game parsers, redaction, and markdown rendering")
+PY
+"$here/bin/test-game" --render-only --db "$here/docs/compatibility.json" --md "$t/live.md" >/dev/null
+cmp -s "$here/docs/compatibility.md" "$t/live.md" && echo "ok   docs/compatibility.md matches compatibility.json"

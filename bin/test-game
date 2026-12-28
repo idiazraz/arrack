@@ -1,0 +1,547 @@
+#!/usr/bin/env python3
+"""Unattended Steam Play test runner and compatibility database generator for Arrack."""
+import argparse
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import time
+
+REPO = Path(__file__).resolve().parent.parent
+STEAM = Path.home() / "Library/Application Support/Steam"
+APPS = STEAM / "steamapps"
+DIAG = Path("/Library/Logs/DiagnosticReports")
+DEFAULT_DB = REPO / "docs/compatibility.json"
+DEFAULT_MD = REPO / "docs/compatibility.md"
+
+ANTICHEAT_PATTERNS = (
+    "easyanticheat",
+    "beservice",
+    "bedaisy",
+    "battleye",
+    "vgk.sys",
+    "gameguard",
+    "xigncode",
+)
+
+IGNORED_EXES = (
+    "steam.exe",
+    "wineserver",
+    "winedevice.exe",
+    "services.exe",
+    "explorer.exe",
+    "conhost.exe",
+    "plugplay.exe",
+    "rpcss.exe",
+    "svchost.exe",
+    "tabtip.exe",
+    "unitycrashhandler",
+    "iscriptevaluator.exe",
+)
+
+
+def redact(text):
+    text = re.sub(r"/Users/[^/\s]+", "~", text)
+    text = re.sub(r"\b7656119\d{10}\b", "<ID>", text)
+    text = re.sub(r"\b(user|userdata[/\\])\d+\b", r"\1<ID>", text)
+    text = re.sub(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b", "<EMAIL>", text)
+    return text
+
+
+def run_cmd(args):
+    return subprocess.run(args, capture_output=True, text=True)
+
+
+def get_system_info():
+    cpu = run_cmd(["sysctl", "-n", "machdep.cpu.brand_string"]).stdout.strip()
+    macos = run_cmd(["sw_vers", "-productVersion"]).stdout.strip()
+    gpu = "unknown"
+    vram = ""
+    sp = run_cmd(["system_profiler", "SPDisplaysDataType"]).stdout
+    for line in sp.splitlines():
+        m = re.search(r"Chipset Model:\s*(.+)", line)
+        if m and gpu == "unknown":
+            gpu = m.group(1).strip()
+        mv = re.search(r"VRAM \(Total\):\s*(.+)", line)
+        if mv and not vram:
+            vram = mv.group(1).strip()
+    if vram:
+        gpu = f"{gpu} ({vram})"
+    commit = run_cmd(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"]).stdout.strip()
+    return {"cpu": cpu, "gpu": gpu, "macos": macos, "arrack_commit": commit}
+
+
+def parse_acf(path):
+    txt = Path(path).read_text(errors="replace")
+    def field(key):
+        m = re.search(rf'"{re.escape(key)}"\s+"([^"]*)"', txt)
+        return m.group(1) if m else ""
+    return {
+        "appid": int(field("appid") or 0),
+        "name": field("name"),
+        "buildid": field("buildid"),
+        "installdir": field("installdir"),
+        "state_flags": int(field("StateFlags") or 0),
+    }
+
+
+def inspect_install_dir(game_dir):
+    game_dir = Path(game_dir)
+    if not game_dir.is_dir():
+        return {"exists": False, "native_mac": False, "anti_cheat": []}
+    top_apps = [p for p in game_dir.iterdir() if p.suffix == ".app" and p.is_dir()]
+    has_exe = False
+    anti_cheat = set()
+    base_depth = len(game_dir.parts)
+    for root, dirs, files in os.walk(game_dir):
+        depth = len(Path(root).parts) - base_depth
+        if depth > 4:
+            dirs[:] = []
+            continue
+        for entry in dirs + files:
+            low = entry.lower()
+            if low.endswith(".exe"):
+                has_exe = True
+            for pat in ANTICHEAT_PATTERNS:
+                if pat in low:
+                    anti_cheat.add(entry)
+    return {
+        "exists": True,
+        "native_mac": bool(top_apps) and not has_exe,
+        "has_exe": has_exe,
+        "anti_cheat": sorted(anti_cheat)[:8],
+    }
+
+
+def parse_fps_log(text):
+    fps_vals = []
+    worst_ms = 0.0
+    gaps = 0
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        try:
+            fps = float(parts[1])
+            worst = float(parts[2])
+            g = int(parts[3])
+        except ValueError:
+            continue
+        if fps >= 0:
+            fps_vals.append(fps)
+        if worst > worst_ms:
+            worst_ms = worst
+        gaps += max(0, g)
+    if not fps_vals:
+        return {"samples": 0, "avg_fps": None, "min_fps": None, "max_fps": None, "worst_frame_ms": None, "sound_gaps": 0}
+    return {
+        "samples": len(fps_vals),
+        "avg_fps": round(sum(fps_vals) / len(fps_vals), 1),
+        "min_fps": round(min(fps_vals), 1),
+        "max_fps": round(max(fps_vals), 1),
+        "worst_frame_ms": round(worst_ms, 1),
+        "sound_gaps": gaps,
+    }
+
+
+def parse_arrack_log(text):
+    engine = "unknown"
+    m = re.search(r"^arrack: engine=(.+)$", text, re.M)
+    if m:
+        engine = Path(m.group(1).strip()).name
+    if "D3D_FEATURE_LEVEL_12" in text or "d3d12" in text.lower():
+        api = "DX12"
+    elif "D3D_FEATURE_LEVEL_11_0" in text or "D3D_FEATURE_LEVEL_11_1" in text or "DXMT" in text:
+        api = "DX11 (DXMT)"
+    elif "D3D_FEATURE_LEVEL_10" in text:
+        api = "DX10 (DXMT)"
+    elif "wined3d" in text.lower() or "opengl" in text.lower():
+        api = "DX9 (WineD3D)"
+    else:
+        api = "unknown"
+    mic_guard = "microphone permission not granted" in text
+    mc = re.search(r"kept existing users/steamuser untouched \((\d+) conflict", text)
+    conflicts = int(mc.group(1)) if mc else 0
+    ex = re.search(r"game finished, exit code (\d+)", text)
+    exit_code = int(ex.group(1)) if ex else None
+    err_lines = []
+    for line in text.splitlines():
+        if re.search(r"Unhandled (exception|stack overflow)|page fault|err:.*crash|mvk-error|fatal error|Failed to initialize|steamclient_init unable", line, re.I):
+            r = redact(line.strip())[:180]
+            if r not in err_lines:
+                err_lines.append(r)
+        if len(err_lines) >= 5:
+            break
+    return {
+        "engine": engine,
+        "graphics_api": api,
+        "mic_guard_triggered": mic_guard,
+        "cloud_conflicts": conflicts,
+        "exit_code": exit_code,
+        "error_highlights": err_lines,
+    }
+
+
+def parse_cloud_delta(lines, appid):
+    tag = f"[AppID {appid}]"
+    downloaded = unresolved = persisted = skipped_rules = deleted_files = 0
+    for line in lines:
+        if tag not in line:
+            continue
+        if "Download OK for file" in line:
+            downloaded += 1
+        if "Skipping download of file" in line and "failed to resolve path" in line:
+            unresolved += 1
+        if "Skipping rule " in line and "ResolvePath" in line and "failed" in line:
+            skipped_rules += 1
+        if "Persisting file" in line:
+            persisted += 1
+        if re.search(r"\bdeleting\b", line, re.I) and "remotecache.vdf" not in line.lower():
+            deleted_files += 1
+    return {
+        "cloud_downloaded": downloaded,
+        "cloud_unresolved": unresolved + skipped_rules,
+        "cloud_persisted": persisted,
+        "cloud_deleted": deleted_files,
+    }
+
+
+def find_game_pids(installdir):
+    # Match actual Wine game processes (comm starts with a Windows drive path like Z:\ or C:\),
+    # never shell wrappers like addon/tools/arrack/run or bin/arrack-run.
+    out = run_cmd(["ps", "-axo", "pid=,args="]).stdout
+    needle = f"/{installdir}/".lower()
+    win_needle = f"\\{installdir}\\".lower()
+    pids = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 1)
+        if len(parts) < 2:
+            continue
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            continue
+        raw = parts[1]
+        cmd = raw.lower()
+        # Wine game argv[0] uses a Windows path (e.g. Z:\Users\...\game.exe), not /bin/bash or arrack-run.
+        if not re.match(r"^[a-z]:\\", cmd):
+            continue
+        if needle not in cmd and win_needle not in cmd:
+            continue
+        exe_part = cmd.split(".exe", 1)[0] + ".exe" if ".exe" in cmd else ""
+        if not exe_part or any(ig in exe_part for ig in IGNORED_EXES):
+            continue
+        pids.append(pid)
+    return pids
+
+
+def count_gpu_restarts():
+    if not DIAG.is_dir():
+        return 0
+    return sum(1 for _ in DIAG.glob("*.gpuRestart"))
+
+
+def get_arrack_steam_pid():
+    out = run_cmd(["pgrep", "-x", "steam_osx"]).stdout.strip().splitlines()
+    if not out:
+        return None
+    pid = int(out[0])
+    log = REPO / "build/addon.log"
+    if not log.is_file():
+        return None
+    if f"arrack[{pid}]: ready" not in log.read_text(errors="replace"):
+        return None
+    return pid
+
+
+def steam_exe_alive():
+    out = run_cmd(["ps", "-axo", "args="]).stdout.lower()
+    return "steam.exe" in out
+
+
+def render_markdown(db):
+    hw = db.get("hardware", {})
+    games = sorted(db.get("games", []), key=lambda g: g.get("name", "").lower())
+    labels = {
+        "playable": "Playable",
+        "playable_with_issues": "Playable (issues)",
+        "experimental": "Experimental",
+        "rendered": "Rendered (startup)",
+        "launched": "Launched (no FPS log)",
+        "native_mac": "Native Mac build",
+        "crashed": "Crashed",
+        "froze": "Froze",
+        "gpu_reset": "GPU reset",
+        "blocked": "Blocked",
+    }
+    lines = [
+        "# Compatibility results",
+        "",
+        f"Tested on one x86 Mac: **{hw.get('cpu', 'unknown')}**, **{hw.get('gpu', 'unknown')}**, macOS **{hw.get('macos', 'unknown')}**.",
+        "",
+        "`Rendered (startup)` and `Launched` entries come from unattended startup checks (~40 s), not full gameplay.",
+        "`Playable` entries included manual input or tutorial checks.",
+        "",
+        "| Game | AppID | Status | Check | API / Engine | Avg FPS (worst ms) | Gaps | Cloud | GPU resets | Notes |",
+        "|---|---:|---|---|---|---:|---:|---|---:|---|",
+    ]
+    for g in games:
+        st = labels.get(g.get("status", ""), g.get("status", "unknown"))
+        ver = g.get("verification", "startup")
+        api_eng = f"{g.get('graphics_api', 'unknown')} / `{g.get('engine', 'unknown')}`"
+        if g.get("avg_fps") is not None:
+            fps = f"{g['avg_fps']:.1f}"
+            if g.get("worst_frame_ms") is not None:
+                fps += f" ({g['worst_frame_ms']:.0f})"
+        else:
+            fps = "n/a"
+        gaps = g.get("sound_gaps")
+        gaps_s = str(gaps) if gaps is not None else "n/a"
+        cdl = g.get("cloud_downloaded", 0) or 0
+        cbad = g.get("cloud_unresolved", 0) or 0
+        cconf = g.get("cloud_conflicts", 0) or 0
+        cdel = g.get("cloud_deleted", 0) or 0
+        if cdel:
+            cloud_s = f"{cdel} deleted!"
+        elif cbad:
+            cloud_s = f"{cbad} unresolved"
+        elif cdl or cconf:
+            cloud_s = f"{cdl} dl" + (f", {cconf} conflict kept" if cconf else "")
+        else:
+            cloud_s = "none/n/a"
+        resets = g.get("gpu_resets_delta", 0)
+        notes = redact(g.get("notes", "")).replace("|", "\\|")
+        ac = g.get("anti_cheat") or []
+        if ac:
+            notes = (notes + " " if notes else "") + f"Anti-cheat files: {', '.join(ac)}."
+        lines.append(
+            f"| {g.get('name', '?')} | `{g.get('appid', '?')}` | {st} | {ver} | {api_eng} | {fps} | {gaps_s} | {cloud_s} | {resets} | {notes} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def upsert_db(db_path, md_path, entry, hw=None):
+    if db_path.is_file():
+        db = json.loads(db_path.read_text())
+    else:
+        db = {"hardware": hw or {}, "games": []}
+    if hw:
+        db["hardware"] = {k: hw[k] for k in ("cpu", "gpu", "macos") if k in hw}
+    games = [g for g in db.get("games", []) if g.get("appid") != entry["appid"]]
+    games.append(entry)
+    games.sort(key=lambda g: g.get("appid", 0))
+    db["games"] = games
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_path.write_text(json.dumps(db, indent=2) + "\n")
+    md_path.write_text(render_markdown(db))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Run an unattended Arrack Steam Play test.")
+    ap.add_argument("appid", nargs="?", type=int)
+    ap.add_argument("--duration", type=int, default=40)
+    ap.add_argument("--startup-timeout", type=int, default=90)
+    ap.add_argument("--record", action="store_true")
+    ap.add_argument("--render-only", action="store_true")
+    ap.add_argument("--notes", default="")
+    ap.add_argument("--db", type=Path, default=DEFAULT_DB)
+    ap.add_argument("--md", type=Path, default=DEFAULT_MD)
+    args = ap.parse_args()
+
+    if args.render_only:
+        db = json.loads(args.db.read_text())
+        args.md.write_text(render_markdown(db))
+        print(f"Rendered {args.md}")
+        return 0
+
+    if not args.appid:
+        ap.error("appid is required unless --render-only is set")
+
+    steam_pid = get_arrack_steam_pid()
+    if not steam_pid:
+        sys.exit("Start Steam through Arrack first (build/addon.log missing ready entry).")
+
+    acf = APPS / f"appmanifest_{args.appid}.acf"
+    if not acf.is_file():
+        sys.exit(f"App {args.appid} is not installed (missing {acf.name}).")
+    info = parse_acf(acf)
+    if info["state_flags"] != 4:
+        sys.exit(f"App {args.appid} is not fully installed (StateFlags={info['state_flags']}).")
+
+    sysinfo = get_system_info()
+    game_dir = APPS / "common" / info["installdir"]
+    layout = inspect_install_dir(game_dir)
+    if layout["native_mac"]:
+        result = {
+            "appid": args.appid,
+            "name": info["name"],
+            "buildid": info["buildid"],
+            "status": "native_mac",
+            "verification": "inspect",
+            "engine": "native",
+            "graphics_api": "macOS native",
+            "arrack_commit": sysinfo["arrack_commit"],
+            "tested_at": datetime.now().strftime("%Y-%m-%d"),
+            "avg_fps": None,
+            "worst_frame_ms": None,
+            "sound_gaps": None,
+            "cloud_downloaded": 0,
+            "cloud_unresolved": 0,
+            "cloud_conflicts": 0,
+            "cloud_deleted": 0,
+            "mic_guard_triggered": False,
+            "anti_cheat": layout["anti_cheat"],
+            "gpu_resets_delta": 0,
+            "clean_exit": True,
+            "notes": args.notes or "Native macOS .app installed; skipped Windows Wine test.",
+        }
+        print(json.dumps(result, indent=2))
+        if args.record:
+            upsert_db(args.db, args.md, result, sysinfo)
+        return 0
+
+    compat = APPS / "compatdata" / str(args.appid)
+    fps_path = compat / "arrack-fps.log"
+    log_path = compat / "arrack.log"
+    cloud_path = STEAM / "logs/cloud_log.txt"
+
+    gpu_before = count_gpu_restarts()
+    cloud_lines_before = len(cloud_path.read_text(errors="replace").splitlines()) if cloud_path.is_file() else 0
+
+    send = run_cmd([str(REPO / "build/sendlink"), str(steam_pid), f"steam://rungameid/{args.appid}"])
+    if send.returncode != 0:
+        sys.exit(f"Failed to send Steam launch link: {send.stderr.strip()}")
+
+    t0 = time.monotonic()
+    started_at = None
+    froze = False
+    exited_early = False
+    last_fps_size = 0
+    last_fps_change = None
+    seen_pids = set()
+
+    while True:
+        now = time.monotonic()
+        pids = find_game_pids(info["installdir"])
+        if pids:
+            seen_pids.update(pids)
+            if started_at is None:
+                started_at = now
+        if started_at is None:
+            if now - t0 >= args.startup_timeout:
+                break
+        else:
+            if not pids:
+                exited_early = True
+                break
+            if fps_path.is_file():
+                sz = fps_path.stat().st_size
+                if sz > last_fps_size:
+                    last_fps_size = sz
+                    last_fps_change = now
+                elif last_fps_change is not None and (now - last_fps_change) >= 15:
+                    froze = True
+                    break
+            if now - started_at >= args.duration:
+                break
+        time.sleep(1)
+
+    uptime_s = round((time.monotonic() - started_at), 1) if started_at is not None else 0.0
+
+    # Clean shutdown: signal only game .exe PIDs, never steam_osx or steam.exe.
+    clean_exit = True
+    remaining = find_game_pids(info["installdir"])
+    if remaining:
+        for pid in remaining:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            if not find_game_pids(info["installdir"]) and not steam_exe_alive():
+                break
+            time.sleep(1)
+        still = find_game_pids(info["installdir"])
+        if still:
+            clean_exit = False
+            for pid in still:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    time.sleep(3)
+
+    gpu_after = count_gpu_restarts()
+    fps = parse_fps_log(fps_path.read_text(errors="replace") if fps_path.is_file() else "")
+    alog = parse_arrack_log(log_path.read_text(errors="replace") if log_path.is_file() else "")
+    clines = cloud_path.read_text(errors="replace").splitlines()[cloud_lines_before:] if cloud_path.is_file() else []
+    cloud = parse_cloud_delta(clines, args.appid)
+
+    su = compat / "pfx/drive_c/users/steamuser"
+    steamuser_symlink = su.is_symlink() if su.exists() or su.is_symlink() else None
+
+    gpu_delta = gpu_after - gpu_before
+    if gpu_delta > 0:
+        status = "gpu_reset"
+    elif started_at is None:
+        status = "blocked"
+    elif froze:
+        status = "froze"
+    elif exited_early and (alog["exit_code"] not in (None, 0) or alog["error_highlights"]):
+        status = "crashed"
+    elif fps["samples"] >= 5:
+        status = "rendered"
+    elif uptime_s >= 15:
+        status = "launched"
+    else:
+        status = "crashed" if exited_early else "blocked"
+
+    result = {
+        "appid": args.appid,
+        "name": info["name"],
+        "buildid": info["buildid"],
+        "status": status,
+        "verification": "startup",
+        "engine": alog["engine"],
+        "graphics_api": alog["graphics_api"],
+        "arrack_commit": sysinfo["arrack_commit"],
+        "tested_at": datetime.now().strftime("%Y-%m-%d"),
+        "uptime_s": uptime_s,
+        "fps_samples": fps["samples"],
+        "avg_fps": fps["avg_fps"],
+        "min_fps": fps["min_fps"],
+        "max_fps": fps["max_fps"],
+        "worst_frame_ms": fps["worst_frame_ms"],
+        "sound_gaps": fps["sound_gaps"],
+        **cloud,
+        "cloud_conflicts": alog["cloud_conflicts"],
+        "steamuser_symlink": steamuser_symlink,
+        "mic_guard_triggered": alog["mic_guard_triggered"],
+        "anti_cheat": layout["anti_cheat"],
+        "gpu_resets_delta": gpu_delta,
+        "exit_code": alog["exit_code"],
+        "clean_exit": clean_exit,
+        "error_highlights": alog["error_highlights"],
+        "notes": args.notes or (
+            f"Unattended {args.duration}s startup check."
+            if status in ("rendered", "launched")
+            else f"Status {status} after {uptime_s}s."
+        ),
+    }
+    print(json.dumps(result, indent=2))
+    if args.record:
+        upsert_db(args.db, args.md, result, sysinfo)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
