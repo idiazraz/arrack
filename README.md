@@ -12,7 +12,13 @@
   <a href="LICENSE"><img src="docs/assets/badge-licence.svg" alt="Licence: GPL-3.0"></a>
 </p>
 
-**Arrack puts Install and Play buttons on Windows games in the normal Mac Steam client.** For x86 Macs. No CrossOver, free and open source.
+# Arrack · Windows games in Steam on x86 Macs
+
+I just wanted to click **Play** without rebooting. Arrack brings **Install** and **Play** to Windows games in the regular Mac Steam client using Wine and DXMT. Free and open source. No CrossOver required.
+
+**One x86 machine, two games so far.** World of Tanks is playable with menu glitches and occasional freezes. The Shadow of the Tomb Raider demo finished its benchmark at **about 60 fps** at 1920×1080 windowed on a Radeon RX 6800 XT. That took a [separate experimental DirectX 12 build](docs/dx12.md).
+
+[Check compatibility](#what-works) · [Build from source](docs/install.md) · [Report a game result](https://github.com/idiazraz/arrack/issues/new?template=game-report.md)
 
 <p align="center">
   <img src="docs/assets/how-it-works.svg" alt="Steam, then Arrack, then Wine, then DXMT, then your graphics card" width="100%">
@@ -49,6 +55,10 @@
 | ⚪ **Apple Silicon** | not supported, use [NotProton](https://github.com/NotProtonNot/NotProton) |
 
 Tested on one machine so far: an x86 system with an AMD Radeon RX 6000-series card, on macOS 26.
+
+## Tried a game?
+
+[Find your game in the reports](https://github.com/idiazraz/arrack/issues?q=is%3Aissue+%22%5BGame%5D%22) or [share a result](https://github.com/idiazraz/arrack/issues/new?template=game-report.md). A black screen is useful data too. Tell us your GPU, macOS version, which build you used and how far you got. Please leave account details out.
 
 ## why
 

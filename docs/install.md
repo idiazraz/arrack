@@ -7,6 +7,17 @@ You need:
 - Steam, opened at least once
 - about 10 GB of free space
 
+## Get the source
+
+Arrack changes Steam in memory. This can put your account at risk, and graphics freezes have occurred. Read the [project warning](../README.md) before going further.
+
+If you already have the source, skip to setup. Otherwise, open Terminal and run these commands in a folder where you want to keep Arrack.
+
+```sh
+git clone https://github.com/idiazraz/arrack.git
+cd arrack
+```
+
 ## Set it up
 
 Run these in the project folder, in this order:
