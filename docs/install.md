@@ -2,7 +2,7 @@
 
 You need:
 
-- a Mac with an Intel or AMD processor, on macOS 15 or later
+- an x86 Mac, on macOS 15 or later
 - Xcode's Command Line Tools (`xcode-select --install`)
 - Steam, opened at least once
 - about 10 GB of free space

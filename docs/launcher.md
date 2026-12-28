@@ -12,6 +12,6 @@ So far we've taken ideas, not code. If we copy any code, its copyright notice an
 | Looks for anti-cheat in the game's folder before starting | a warning, never a way around it |
 | Turns known errors in the log into advice | the same, for the errors Wine and DXMT write |
 | Exports a report about the computer and the log | a button that copies one for bug reports |
-| Hackintosh check: OpenCore, kexts, graphics card | part of that report |
+| x86 Mac hardware check, including graphics card | part of that report |
 | Settings and notes for each game | only for games somebody has really tested |
 | Makes a Mac app out of a game | maybe |

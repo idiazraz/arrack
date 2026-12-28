@@ -5,15 +5,14 @@
 <p align="center">
   <a href="docs/install.md"><img src="docs/assets/badge-install.svg" alt="Install guide"></a>
   &nbsp;
-  <img src="docs/assets/badge-macos.svg" alt="macOS 15 or later, Intel and AMD">
+  <img src="docs/assets/badge-macos.svg" alt="macOS 15 or later, x86 Macs">
   &nbsp;
   <img src="docs/assets/badge-status.svg" alt="Status: early alpha">
   &nbsp;
   <a href="LICENSE"><img src="docs/assets/badge-licence.svg" alt="Licence: GPL-3.0"></a>
 </p>
 
-**Arrack puts Install and Play buttons on Windows games in the normal Mac Steam client.** For Intel and AMD Macs,
-Hackintoshes included. No CrossOver, free and open source.
+**Arrack puts Install and Play buttons on Windows games in the normal Mac Steam client.** For x86 Macs. No CrossOver, free and open source.
 
 <p align="center">
   <img src="docs/assets/how-it-works.svg" alt="Steam, then Arrack, then Wine, then DXMT, then your graphics card" width="100%">
@@ -49,11 +48,11 @@ Hackintoshes included. No CrossOver, free and open source.
 | 🔴 **Kernel anti-cheat** | not working, and Arrack will never try to get around it |
 | ⚪ **Apple Silicon** | not supported, use [NotProton](https://github.com/NotProtonNot/NotProton) |
 
-Tested on one machine so far: a Hackintosh with an AMD Radeon RX 6000-series card, on macOS 26.
+Tested on one machine so far: an x86 system with an AMD Radeon RX 6000-series card, on macOS 26.
 
 ## why
 
-ok so hackintosh has been a thing for like 20 years and somehow you still can't just press play on a windows game in steam. how
+ok so x86 Macs have been around for like 20 years and somehow you still can't just press play on a windows game in steam. how
 
 people have reverse engineered wifi drivers for this. there are guides for getting sleep to work that are longer than my thesis would've been. but ask about games and it's always "just dual boot bro". i KNOW i can dual boot. i don't want to reboot my pc to play one match of world of tanks
 
@@ -69,7 +68,7 @@ it's called arrack because arrack is a southeast asian spirit and this runs on w
 
 - **Apple Silicon, inside Mac Steam:** [NotProton](https://github.com/NotProtonNot/NotProton), [Bridgeplay](https://github.com/raymondchins/Bridgeplay),
   [macos-steam](https://github.com/Superd22/macos-steam) and [hadron](https://github.com/Broyojo/hadron)
-- **Intel Macs and Hackintoshes, with its own launcher:** [MAC-TONIUM](https://github.com/N1rt0nG1thub/MAC-TONIUM)
+- **x86 Macs, with its own launcher:** [MAC-TONIUM](https://github.com/N1rt0nG1thub/MAC-TONIUM)
 
 ## Credits
 
@@ -83,7 +82,7 @@ it's called arrack because arrack is a southeast asian spirit and this runs on w
 - **[llvm-mingw](https://github.com/mstorsjo/llvm-mingw)**, the Windows compiler
 - **[Madeira](https://github.com/willfaust/Madeira)**, for the inspiration, and for pointing us to two DXMT bugs
 - **[MAC-TONIUM](https://github.com/N1rt0nG1thub/MAC-TONIUM)** by N1rt0nG1thub (MIT), for the [launcher ideas](docs/launcher.md) we plan to use: the game
-  library, the anti-cheat warning, the log reader and the Hackintosh check
+  library, the anti-cheat warning, the log reader and the hardware check
 
 **Licences:** our own code is under [GPL-3.0](LICENSE). The patches to Wine and DXMT are under
 [LGPL-2.1 or later](LICENSES/LGPL-2.1.txt). `lsteamclient` is under Valve's Steamworks SDK licence, so it isn't in this
