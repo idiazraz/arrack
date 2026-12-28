@@ -13,7 +13,7 @@
 
     make test test-addon test-keys test-bridge test-gpu test-setup test-play
 
-`make test-steam` needs Steam running and signed in. The other files in `tests/` each check one graphics bug and aren't in
+`make test-dx12` needs `bin/build-dx12` first. `make test-steam` needs Steam running and signed in. The other files in `tests/` each check one graphics bug and aren't in
 the Makefile yet.
 
 The banner is drawn by a program, [assets/banner.m](assets/banner.m).

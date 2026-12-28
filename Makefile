@@ -8,12 +8,17 @@ build/doctor: src/doctor.m | build
 	clang $(CFLAGS) -fobjc-arc -framework Foundation -framework Metal -o $@ $<
 build/winbridge.dylib: src/winbridge.m src/fps.m src/keys.m src/cpus.c src/audio.c | build
 	clang $(CFLAGS) $(COCOA) -framework CoreAudio -framework AudioToolbox -o $@ src/winbridge.m src/fps.m src/keys.m src/cpus.c src/audio.c
+# The same with what DirectX 12 needs, for bin/build-dx12.
+build/winbridge-dx12.dylib: src/dx12.m src/winbridge.m src/fps.m src/keys.m src/cpus.c src/audio.c | build
+	clang $(CFLAGS) $(COCOA) -fno-builtin -framework CoreAudio -framework AudioToolbox -undefined dynamic_lookup -o $@ $(filter %.m %.c,$^)
 build/sendlink: src/sendlink.m | build
 	clang $(CFLAGS) -fobjc-arc -framework Cocoa -o $@ $<
 build/capture.dylib: tests/capture.m | build
 	clang $(CFLAGS) $(COCOA) -fobjc-arc -o $@ $<
 build/d3d11.exe: tests/d3d11.c | build
 	$(MINGW) -O2 -Wall $< -o $@ -ld3d11 -ldxgi -ld3dcompiler_47 -luuid -luser32
+build/dx12.exe build/dx12-churn.exe: build/%.exe: tests/%.c | build
+	$(MINGW) -O2 -Wall -Wno-missing-braces -o $@ $< -ld3d12 -ld3d11 -ldxgi -ld3dcompiler_47 -luuid -luser32 -lgdi32
 build/tess.exe: tests/tess.c | build
 	$(MINGW) -O2 -Wall $< -o $@ -ld3d11 -ld3dcompiler_47 -luuid
 build/sound.exe: tests/sound.c | build
@@ -26,6 +31,9 @@ test: all
 # Needs the unpacked engine. Shows a small window for 4 seconds.
 test-gpu: all build/capture.dylib build/d3d11.exe
 	tests/gpu.sh
+# Needs bin/build-dx12. Shows a small window for a moment.
+test-dx12: build/dx12.exe build/dx12-churn.exe
+	tests/dx12.sh
 build/fakesteam/steamclient.dylib: tests/fakesteam.cpp
 	mkdir -p $(@D)
 	clang++ $(CFLAGS) -Wno-unused-parameter -dynamiclib -o $@ $<
@@ -81,4 +89,4 @@ build/keys-test: tests/keys.m src/keys.m | build
 	clang $(CFLAGS) -framework Cocoa -framework Carbon -o $@ tests/keys.m src/keys.m
 test-keys: build/keys-test
 	build/keys-test
-.PHONY: test-keys test-setup winsteam test-play all doctor test test-gpu test-bridge test-steam test-addon
+.PHONY: test-dx12 test-keys test-setup winsteam test-play all doctor test test-gpu test-bridge test-steam test-addon
