@@ -62,6 +62,10 @@ Tested on one machine so far: an x86 system with an AMD Radeon RX 6000-series ca
 
 [![Ori jumping on a branch at sunset](docs/assets/screenshots/ori.png)](docs/assets/screenshots/ori.png)
 
+**World of Tanks** · The garage running in DirectX 11 on the same Radeon RX 6800 XT. Account details are blurred.
+
+[![EBR Hotchkiss in the snowy World of Tanks garage](docs/assets/screenshots/world-of-tanks.png)](docs/assets/screenshots/world-of-tanks.png)
+
 | Metal Gear Rising: Revengeance | Lethal Company |
 | --- | --- |
 | [![Raiden in the VR movement tutorial](docs/assets/screenshots/mgrr.png)](docs/assets/screenshots/mgrr.png) | [![Brightness setup with the Confirm button](docs/assets/screenshots/lethal-company.png)](docs/assets/screenshots/lethal-company.png) |
