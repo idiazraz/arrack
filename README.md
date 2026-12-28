@@ -16,9 +16,9 @@
 
 I just wanted to click **Play** without rebooting. Arrack brings **Install** and **Play** to Windows games in the regular Mac Steam client using Wine and DXMT. Free and open source. No CrossOver required.
 
-**One x86 machine, two games so far.** World of Tanks is playable with menu glitches and occasional freezes. The Shadow of the Tomb Raider demo finished its benchmark at **about 60 fps** at 1920×1080 windowed on a Radeon RX 6800 XT. That took a [separate experimental DirectX 12 build](docs/dx12.md).
+**Tested on one x86 Mac.** Ori and the Will of the Wisps averaged **63 fps** during 30 seconds of opening gameplay in DirectX 11. World of Tanks is playable with menu glitches and occasional freezes. The Shadow of the Tomb Raider demo finished its benchmark at **about 60 fps** at 1920×1080 windowed on a Radeon RX 6800 XT. That took a [separate experimental DirectX 12 build](docs/dx12.md).
 
-[Check compatibility](#what-works) · [Build from source](docs/install.md) · [Report a game result](https://github.com/idiazraz/arrack/issues/new?template=game-report.md)
+[Screenshots](#screenshots) · [Check compatibility](#what-works) · [Build from source](docs/install.md) · [Report a game result](https://github.com/idiazraz/arrack/issues/new?template=game-report.md)
 
 <p align="center">
   <img src="docs/assets/how-it-works.svg" alt="Steam, then Arrack, then Wine, then DXMT, then your graphics card" width="100%">
@@ -55,6 +55,17 @@ I just wanted to click **Play** without rebooting. Arrack brings **Install** and
 | ⚪ **Apple Silicon** | not supported, use [NotProton](https://github.com/NotProtonNot/NotProton) |
 
 Tested on one machine so far: an x86 system with an AMD Radeon RX 6000-series card, on macOS 26.
+
+## Screenshots
+
+**Ori and the Will of the Wisps** · DirectX 11 on a Radeon RX 6800 XT. The opening scene responded to keyboard input, including jumps. The short test above covers this scene only.
+
+[![Ori jumping on a branch at sunset](docs/assets/screenshots/ori.png)](docs/assets/screenshots/ori.png)
+
+| Metal Gear Rising: Revengeance | Lethal Company |
+| --- | --- |
+| [![Raiden in the VR movement tutorial](docs/assets/screenshots/mgrr.png)](docs/assets/screenshots/mgrr.png) | [![Brightness setup with the Confirm button](docs/assets/screenshots/lethal-company.png)](docs/assets/screenshots/lethal-company.png) |
+| Reached the tutorial with a local Wine fix that isn't in this repository yet. | DirectX 11 rendered the setup screen, then the game froze before gameplay. |
 
 ## Tried a game?
 
