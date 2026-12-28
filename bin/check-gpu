@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Match macOS GPU reports to tracked Steam processes without exposing player data."""
+from datetime import datetime
+from pathlib import Path
+import re
+import sys
+
+def sessions(log):
+    active, spans = {}, []
+    pattern = r'^\[(.{19})\] AppID (\d+) (adding|no longer tracking) PID (\d+)\b'
+    for stamp, app, action, pid in re.findall(pattern, log, re.M):
+        key = (app, pid)
+        if action == 'adding':
+            active[key] = stamp
+        elif key in active:
+            spans.append((active.pop(key), stamp, app, pid))
+    return spans  # Require both ends so stale PIDs cannot claim later crashes.
+
+def summarize(report, spans):
+    date = re.search(r'^Date/Time:\s+(.+)$', report, re.M)
+    if not date or not re.search(r'^Application:\s+wine\s*$', report, re.M):
+        return
+    try:
+        stamp = datetime.strptime(date[1].strip(), '%a %b %d %H:%M:%S %Y').isoformat(' ')
+    except ValueError:
+        return
+    fault = re.search(r'VM Protection Fault \(GFX\) status:\s+Page GPUAddress = (0x[\da-fA-F]+).*?R/W = (RD|WR).*?Task: (-?\d+).*?VA status: (\w+)', report, re.S)
+    live = [(a,p) for start,end,a,p in spans if start <= stamp <= end]
+    exact = {a for a,p in live if fault and p == fault[3]}
+    games = exact or {a for a,p in live}
+    match = 'process' if exact else 'time only' if games else 'unknown'
+    detail = 'no fault status'
+    if fault:
+        detail = '{} {} {}'.format(fault[2], 'zero' if int(fault[1], 16) == 0 else 'nonzero', fault[4])
+    print(stamp, ','.join(sorted(games)) or '-', match, detail, sep=' | ')
+
+if __name__ == '__main__':
+    logs = Path.home() / 'Library/Application Support/Steam/logs/gameprocess_log.txt'
+    if not logs.is_file():
+        sys.exit('Missing Steam process log')
+    spans = sessions(logs.read_text(errors='replace'))
+    for path in sorted(Path('/Library/Logs/DiagnosticReports').glob('*.gpuRestart')):
+        try:
+            summarize(path.read_text(errors='replace'), spans)
+        except OSError:
+            print('Unreadable GPU report', file=sys.stderr)

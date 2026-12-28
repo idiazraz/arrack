@@ -30,7 +30,14 @@ case "${1:-}" in */iscriptevaluator.exe)
         echo "arrack: install folder ${name:-not found}"
     fi
     export ARRACK_SETUP=1 ARRACK_INSTALLDIR="${STEAM_COMPAT_INSTALL_PATH:-}"
-    [ -f "$1" ] || set -- "${ARRACK_ENGINE:-$root/engine/run}/lib/winsteam/iscriptevaluator.exe" "$script" ;;
+    eval_engine=${ARRACK_ENGINE:-}
+    if [ -z "$eval_engine" ]; then
+        [ -x "$root/engine/patched/bin/wine" ] && eval_engine="$root/engine/patched" || eval_engine="$root/engine/run"
+    fi
+    [ -f "$1" ] || set -- "$eval_engine/lib/winsteam/iscriptevaluator.exe" "$script" ;;
 esac
+if [ "$verb" = waitforexitandrun ] && [ -z "${ARRACK_SETUP:-}" ]; then
+    "$root/bin/check-cloud" "${SteamAppId:-${STEAM_COMPAT_APP_ID:-0}}" || :
+fi
 echo "arrack: $verb $*"
 exec "$root/bin/arrack-run" --appid "${SteamAppId:-${STEAM_COMPAT_APP_ID:-0}}" "$@"

@@ -9,6 +9,29 @@ Each game has a folder, `steamapps/compatdata/<appid>/`, inside your Steam folde
 | `ARRACK_ALT_TAB=0` | leaves Alt+Tab to the game |
 | `ARRACK_GPU_LOG=1` | writes failed graphics work to the log |
 | `WINEMSYNC=0` | turns off fast sync (needs the msync patch to matter) |
+| `ARRACK_ENGINE=/path/to/engine` | picks a specific engine (for example `engine/run` or `engine/dx12`) instead of the automatic default |
+| `ARRACK_DISABLE_MIC=1` | always blocks Wine audio input (voice chat unavailable); `=0` allows the macOS prompt |
+
+By default (unset), the updated window adapter (`winbridge.dylib`) checks macOS Microphone
+permission without blocking and skips audio input if permission is not granted. This prevents
+hangs during microphone setup while leaving voice chat working once permission is granted.
+
+## Steam Cloud
+
+Arrack registers as `arrack_proton` so Valve's Mac client enables its built-in Proton path
+resolution for Windows save folders. This takes effect after restarting Steam through Arrack.
+On launch, `bin/arrack-run` creates legacy Windows folder symlinks (`My Documents`,
+`Application Data`, `Local Settings/Application Data`) pointing to the Wine user's folders, and
+links `users/steamuser` to the Wine user when no files conflict. If Steam pre-populated
+`users/steamuser`, Arrack merges both legacy and modern save folders (`Documents`,
+`AppData/Local`, `AppData/LocalLow`, `AppData/Roaming`, `Saved Games`) in two phases: if any file
+conflicts, nothing is moved or overwritten so Steam Cloud never sees missing files on exit.
+
+Run `bin/check-cloud APPID` with a numeric Steam game ID. It counts unresolved downloads and
+skipped sync rules in the current Steam Cloud log, including retries. Steam can report a
+successful sync after skipping a Windows folder. A warning may refer to an earlier launch.
+Check your saves before starting a new game if the slot looks empty. The check never
+copies or restores files and cannot confirm that a sync succeeded.
 
 ## Logs
 
@@ -16,3 +39,12 @@ In the same folder:
 
 - `arrack.log`: what happened the last time the game ran
 - `arrack-fps.log`: one line a second with the time, frame rate, slowest frame in milliseconds, and sound gaps
+
+## GPU resets
+
+Run `bin/check-gpu` after the game closes. It compares macOS Wine GPU reports
+with completed sessions in Steam's current process log. Each row includes local
+time, Steam app ID, match strength and graphics memory status. A process match
+requires the same process ID inside the tracked interval. A time overlap alone
+cannot identify the game. RD means read and WR means write. Neither identifies
+the graphics command responsible. Missing logs or incomplete sessions limit coverage.

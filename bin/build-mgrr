@@ -1,0 +1,28 @@
+#!/bin/bash
+# Build a private engine for Metal Gear Rising without changing the base Wine build.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+export PATH="$root/deps/bison/bin:$PATH:$root/engine/mingw/bin"
+[ -f deps/wine-x64/Makefile ] && [ -f engine/run/lib/wine/i386-windows/lsteamclient.dll ] ||
+    { echo 'Complete the Arrack installation first.' >&2; exit 1; }
+cd deps/wine-x64
+work=arrack-mgrr.tmp
+mkdir "$work" || { echo "Another build or leftover $work directory exists." >&2; exit 1; }
+trap 'rm -rf "$work"' EXIT
+# Keep the upstream source, objects and link dependencies separate.
+patch -s -o "$work/cpu.c" ../wine/dlls/wow64cpu/cpu.c < "$root/patches/wine-11.23-wow64-ss.patch"
+sed -e "s|../wine/dlls/wow64cpu/cpu.c|$work/cpu.c|g" \
+    -e "s|dlls/wow64cpu/x86_64-windows/|$work/|g" Makefile > "$work/Makefile"
+make -j8 -f "$work/Makefile" "$work/wow64cpu.dll"
+# Stage on the same volume. Never replace an engine while a game uses it.
+dest="$root/engine/mgrr"
+if [ -e "$dest" ]; then
+    echo "Engine already exists at $dest. Keep it or move it aside before rebuilding." >&2
+    exit 1
+fi
+cp -cRH "$root/engine/run" "$work/run"
+[ -d "$work/run" ] && [ ! -L "$work/run" ] || exit 1
+mv "$work/wow64cpu.dll" "$work/run/lib/wine/x86_64-windows/"
+mv "$work/run" "$dest"
+echo 'Metal Gear Rising engine ready.'

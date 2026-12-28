@@ -27,9 +27,104 @@ out=$("$r" --appid ../x "$g" 2>&1); has "path in appid" "bad or missing appid"
 out=$("$r" --appid 2>&1); has "missing value" "needs a value"
 out=$("$r" --appid 620 "$t/none.exe" 2>&1); has "missing game" "game not found"
 out=$(cd "$t/My Game" && "$r" --appid 620 game.exe 2>&1); has "relative path" "arg=$t/My Game/game.exe"
+out=$("$r" --appid 235460 "$g" 2>&1)
+has "Metal Gear respects a custom engine" "app=235460"
+export STEAM_COMPAT_CLIENT_INSTALL_PATH="$t/steam"
+mkdir -p "$t/steam/logs"
+printf '%s\n' '[2026-12-28 14:03:30] [AppID 620] Skipping download of file PRIVATE to our platform, failed to resolve path' > "$t/steam/logs/cloud_log.txt"
+out=$("$here/bin/check-cloud" 62); has "cloud ID exact match" "No matching errors"
+printf '%s\n' '[2026-12-28 14:03:31] [AppID 621]     Skipping rule 4 because ResolvePath (WinAppDataLocal, PRIVATE) failed' '[2026-12-28 14:03:32] [AppID 621] Successfully synced to ChangeNumber 0' >> "$t/steam/logs/cloud_log.txt"
+out=$("$here/bin/check-cloud" 621); status=$?
+has "skipped cloud rule despite reported sync" "1 skipped sync rules"
+n=$((n+1)); if [ "$status" != 1 ] || [[ $out == *PRIVATE* ]]; then echo "FAIL cloud rule privacy or status"; bad=$((bad+1)); fi
 tool="$here/addon/tools/arrack/run"
 out=$(STEAM_COMPAT_DATA_PATH="$t/data dir" SteamAppId=620 "$tool" waitforexitandrun "$g" -x 2>&1); rc=$?; out=$(cat "$t/data dir/arrack.log"); has "Steam tool prefix" "prefix=$t/data dir/pfx"; has "Steam tool args" "arg=-x"
+has "cloud warning" "1 unresolved download"
+n=$((n+1)); case "$out" in *PRIVATE*) bad=$((bad+1)); echo "FAIL private filename logged";; esac
 n=$((n+1)); [ $rc = 7 ] || { bad=$((bad+1)); echo "FAIL tool rc=$rc"; }
 out=$(SteamAppId=620 "$tool" run "$g" 2>&1); has "Steam tool without data path" "is not set"
 rm "$ARRACK_ENGINE/lib/winbridge.dylib"; out=$("$r" --appid 620 "$g" 2>&1); has "missing adapter" "window adapter missing"
+# Cloud link & non-destructive pre-sync checks
+wineuser=${USER:-$(id -un)}
+pfx620="$ARRACK_HOME/compatdata/620/pfx"
+n=$((n+1))
+if [ "$(readlink "$pfx620/drive_c/users/steamuser")" != "$wineuser" ] ||
+   [ "$(readlink "$pfx620/drive_c/users/$wineuser/My Documents")" != "Documents" ] ||
+   [ "$(readlink "$pfx620/drive_c/users/$wineuser/Application Data")" != "AppData/Roaming" ] ||
+   [ "$(readlink "$pfx620/drive_c/users/$wineuser/Local Settings/Application Data")" != "../AppData/Local" ]; then
+    bad=$((bad+1)); echo "FAIL cloud symlinks missing or wrong"
+fi
+# Recreate missing bridge so subsequent arrack-run calls work
+echo "winbridge" > "$ARRACK_ENGINE/lib/winbridge.dylib"
+# Pre-populated Steam Cloud directory before first launch must merge without overwriting or failing
+mkdir -p "$ARRACK_HOME/compatdata/622/pfx/drive_c/users/steamuser/Local Settings/Application Data/Game"
+printf 'cloud-data' > "$ARRACK_HOME/compatdata/622/pfx/drive_c/users/steamuser/Local Settings/Application Data/Game/save.bin"
+mkdir -p "$ARRACK_ENGINE/template/drive_c/windows/syswow64"
+printf 'template-reg' > "$ARRACK_ENGINE/template/system.reg"
+out=$("$r" --appid 622 "$g" 2>&1); rc=$?
+n=$((n+1))
+if [ $rc != 7 ] ||
+   [ "$(cat "$ARRACK_HOME/compatdata/622/pfx/drive_c/users/$wineuser/AppData/Local/Game/save.bin" 2>/dev/null)" != "cloud-data" ] ||
+   [ "$(cat "$ARRACK_HOME/compatdata/622/pfx/drive_c/users/steamuser/Local Settings/Application Data/Game/save.bin" 2>/dev/null)" != "cloud-data" ]; then
+    bad=$((bad+1)); echo "FAIL pre-populated cloud dir merge (rc=$rc): $out"
+fi
+# Conflict preservation (two-phase atomic): neither conflicting nor sibling files move out
+mkdir -p "$ARRACK_HOME/compatdata/623/pfx/drive_c/users/$wineuser/AppData/Local/Game"
+printf 'local-save' > "$ARRACK_HOME/compatdata/623/pfx/drive_c/users/$wineuser/AppData/Local/Game/save.bin"
+mkdir -p "$ARRACK_HOME/compatdata/623/pfx/drive_c/users/steamuser/Local Settings/Application Data/Game"
+printf 'cloud-conflict' > "$ARRACK_HOME/compatdata/623/pfx/drive_c/users/steamuser/Local Settings/Application Data/Game/save.bin"
+printf 'cloud-other' > "$ARRACK_HOME/compatdata/623/pfx/drive_c/users/steamuser/Local Settings/Application Data/Game/other.bin"
+out=$("$r" --appid 623 "$g" 2>&1); rc=$?
+n=$((n+1))
+if [ $rc != 7 ] ||
+   [ "$(cat "$ARRACK_HOME/compatdata/623/pfx/drive_c/users/$wineuser/AppData/Local/Game/save.bin" 2>/dev/null)" != "local-save" ] ||
+   [ "$(cat "$ARRACK_HOME/compatdata/623/pfx/drive_c/users/steamuser/Local Settings/Application Data/Game/save.bin" 2>/dev/null)" != "cloud-conflict" ] ||
+   [ "$(cat "$ARRACK_HOME/compatdata/623/pfx/drive_c/users/steamuser/Local Settings/Application Data/Game/other.bin" 2>/dev/null)" != "cloud-other" ] ||
+   [ -e "$ARRACK_HOME/compatdata/623/pfx/drive_c/users/$wineuser/AppData/Local/Game/other.bin" ] ||
+   [[ $out != *"kept existing users/steamuser untouched"* ]]; then
+    bad=$((bad+1)); echo "FAIL cloud atomic conflict preservation (rc=$rc): $out"
+fi
+# Modern paths + byte-identical duplicate deduplication -> symlink created
+mkdir -p "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/$wineuser/AppData/Local/Same"
+printf 'same-data' > "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/$wineuser/AppData/Local/Same/dup.sav"
+mkdir -p "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/steamuser/Documents/Modern"          "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/steamuser/AppData/Local/Modern"          "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/steamuser/AppData/Roaming/Modern"          "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/steamuser/Local Settings/Application Data/Same"
+printf 'mod-a' > "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/steamuser/Documents/Modern/a.sav"
+printf 'mod-b' > "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/steamuser/AppData/Local/Modern/b.sav"
+printf 'mod-c' > "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/steamuser/AppData/Roaming/Modern/c.sav"
+printf 'same-data' > "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/steamuser/Local Settings/Application Data/Same/dup.sav"
+out=$("$r" --appid 624 "$g" 2>&1); rc=$?
+n=$((n+1))
+if [ $rc != 7 ] ||
+   [ "$(readlink "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/steamuser")" != "$wineuser" ] ||
+   [ "$(cat "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/$wineuser/Documents/Modern/a.sav" 2>/dev/null)" != "mod-a" ] ||
+   [ "$(cat "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/$wineuser/AppData/Local/Modern/b.sav" 2>/dev/null)" != "mod-b" ] ||
+   [ "$(cat "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/$wineuser/AppData/Roaming/Modern/c.sav" 2>/dev/null)" != "mod-c" ] ||
+   [ "$(cat "$ARRACK_HOME/compatdata/624/pfx/drive_c/users/$wineuser/AppData/Local/Same/dup.sav" 2>/dev/null)" != "same-data" ]; then
+    bad=$((bad+1)); echo "FAIL modern cloud merge & dedup (rc=$rc): $out"
+fi
+# Engine auto-selection precedence: ARRACK_ENGINE > engine/patched > engine/mgrr (235460) > engine/run
+frepo="$t/fake repo"
+mkdir -p "$frepo/bin" "$frepo/engine/run/bin" "$frepo/engine/run/lib/wine/x86_64-windows" "$frepo/engine/run/lib/wine/i386-windows" "$frepo/engine/run/lib/winsteam"
+cp "$r" "$frepo/bin/arrack-run"
+cp -R "$frepo/engine/run" "$frepo/engine/patched"
+for eng in run patched; do
+    ed="$frepo/engine/$eng"
+    cp "$ARRACK_ENGINE/lib/winbridge.dylib" "$ed/lib/winbridge.dylib"
+    printf '#!/bin/bash
+[ "$1" = wineboot ] && { mkdir -p "$WINEPREFIX/drive_c/windows/syswow64"; exit; }
+echo "picked=%s"
+exit 7
+' "$eng" > "$ed/bin/wine"
+    chmod +x "$ed/bin/wine"
+    printf '#!/bin/bash
+' > "$ed/bin/wineserver"; chmod +x "$ed/bin/wineserver"
+    for f in wine/x86_64-windows/lsteamclient.dll wine/i386-windows/lsteamclient.dll winsteam/steam.exe winsteam/steamclient.dll winsteam/steamclient64.dll; do echo "$f" > "$ed/lib/$f"; done
+done
+out=$(env -u ARRACK_ENGINE "$frepo/bin/arrack-run" --appid 620 "$g" 2>&1); has "auto-select patched (620)" "picked=patched"
+out=$(env -u ARRACK_ENGINE "$frepo/bin/arrack-run" --appid 235460 "$g" 2>&1); has "auto-select patched (235460)" "picked=patched"
+out=$("$frepo/bin/arrack-run" --appid 620 "$g" 2>&1); has "explicit ARRACK_ENGINE wins" "arg=C:\Program Files (x86)\Steam\steam.exe"
+rm -rf "$frepo/engine/patched"
+out=$(env -u ARRACK_ENGINE "$frepo/bin/arrack-run" --appid 620 "$g" 2>&1); has "fallback to run without patched" "picked=run"
+n=$((n+1))
+grep -q '"arrack_proton"' "$here/addon/tools/arrack/compatibilitytool.vdf" || { bad=$((bad+1)); echo "FAIL compatibilitytool.vdf missing arrack_proton"; }
 echo "$((n-bad))/$n checks passed"; [ $bad = 0 ]

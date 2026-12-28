@@ -10,7 +10,7 @@ log="$root/build/addon.log"; open=0 restart=0 link=
 die() { echo "arrack-steam: $*" >&2; exit 1; }
 [ -x "$mac/steam_osx" ] || die "Steam isn't installed, or hasn't been opened once yet"
 [ -f "$root/build/arrack-addon.dylib" ] && [ -x "$root/build/sendlink" ] || die "run 'make' first"
-[ -x "$root/engine/run/bin/wine" ] || die "run bin/build-engine first"
+[ -x "$root/engine/run/bin/wine" ] || [ -x "$root/engine/patched/bin/wine" ] || die "run bin/build-engine first"
 for a in "$@"; do case "$a" in
     --check) echo ready; exit 0 ;; --open) open=1 ;; --restart) restart=1 ;;
     steam://*|steamlink://*) link=$a ;; *) die "unknown option $a" ;;

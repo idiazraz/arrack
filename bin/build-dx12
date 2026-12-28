@@ -14,14 +14,32 @@ if [ ! -d "$src" ]; then
     git -C "$src.part" submodule -q update --init --depth 1 include/native/directx
     mv "$src.part" "$src"
 fi
-git -C "$src" checkout -q -f $commit; git -C "$src" clean -q -fd
-for p in split-tessellation dx12; do git -C "$src" apply "$root/patches/dxmt-0.81-$p.patch"; done
+patches="split-tessellation dx12"; dx12=true; dlls="d3d11 dxgi d3d12"
+if [ "${1:-}" = --dx11 ]; then
+    work=${2:?missing staging directory}
+    [ -d "$work/run/lib/wine" ] || exit 1
+    kit="$work/kit"
+    # Only export pinned files. The DX12 checkout may have local edits.
+    mkdir "$work/dxmt"
+    git -C "$src" archive "$commit" | tar xf - -C "$work/dxmt"
+    headers=$(git -C "$src" rev-parse "$commit:include/native/directx")
+    git -C "$src/include/native/directx" archive "$headers" | tar xf - -C "$work/dxmt/include/native/directx"
+    src="$work/dxmt"; patches=split-tessellation; dx12=false; dlls="d3d11 dxgi"
+else
+    git -C "$src" checkout -q -f $commit; git -C "$src" clean -q -fd
+fi
+for p in $patches; do
+    file="$root/patches/dxmt-0.81-$p.patch"
+    if [ "$dx12" = true ]; then git -C "$src" apply "$file"
+    else (cd "$src" && patch -p1 -F0 -f < "$file"); fi
+done
 # The Mac half comes from DXMT's release, so leave it out.
 sed -i '' "s/^  subdir('unix')/  #&/" "$src/src/winemetal/meson.build"; sed -i '' "s/^  subdir('darwin')/  #&/" "$src/src/airconv/meson.build"
 
 # Stand-ins, so this needs neither Wine's source nor all of Xcode: DXMT's compiled Metal shaders are taken from its release,
 # and Wine's libraries are only there to link a winemetal.dll that isn't used.
-rm -rf "$kit"; mkdir -p "$kit/bin" "$kit/lib/wine/x86_64-windows"
+if [ "$dx12" = true ]; then rm -rf "$kit"; else mkdir "$kit"; fi
+mkdir -p "$kit/bin" "$kit/lib/wine/x86_64-windows"
 export PATH="$kit/bin:$root/deps/meson/bin:$PATH:$root/engine/mingw/bin"
 python3 - engine/dxmt/x86_64-windows/d3d11.dll "$kit/dxmt_command.metallib" <<'P'
 import struct, sys
@@ -45,9 +63,16 @@ x86_64-w64-mingw32-clang -c "$kit/stub.c" -o "$kit/stub.o"
 l=$kit/lib/wine/x86_64-windows; llvm-ar rcs "$l/libwinecrt0.a" "$kit/stub.o"
 for n in ntdll dbghelp; do cp "$(x86_64-w64-mingw32-clang -print-file-name=lib$n.a)" "$l/"; done
 
-[ -f "$src/build/build.ninja" ] || (cd "$src" && meson setup build -Dbuildtype=release -Dwine_install_path="$kit" -Denable_d3d12=true --cross-file=build-win64.txt > "$root/build/dx12-build.log" 2>&1) || { tail -5 build/dx12-build.log >&2; exit 1; }
-dlls="d3d11 dxgi d3d12"
-ninja -C "$src/build" $(for d in $dlls; do echo "src/$d/$d.dll"; done) >> build/dx12-build.log 2>&1 || { grep -E 'error|FAILED' build/dx12-build.log | head >&2; exit 1; }
+[ -f "$src/build/build.ninja" ] || (cd "$src" && meson setup build -Dbuildtype=release -Dwine_install_path="$kit" -Denable_d3d12="$dx12" --cross-file=build-win64.txt > "$root/build/dx12-build.log" 2>&1) || { tail -5 build/dx12-build.log >&2; exit 1; }
+ninja -j8 -C "$src/build" $(for d in $dlls; do echo "src/$d/$d.dll"; done) >> build/dx12-build.log 2>&1 || { grep -E 'error|FAILED' build/dx12-build.log | head >&2; exit 1; }
+if [ "$dx12" = false ]; then
+    for d in $dlls; do
+        file="$src/build/src/$d/$d.dll"
+        "$kit/bin/winebuild" --builtin "$file"
+        cp "$file" "$work/run/lib/wine/x86_64-windows/"
+    done
+    exit 0
+fi
 make -s build/winbridge-dx12.dylib
 
 rm -rf engine/dx12.part; cp -cR engine/run engine/dx12.part

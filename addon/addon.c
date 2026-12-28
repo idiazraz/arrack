@@ -2,7 +2,7 @@
 //
 // Two changes, both in memory, made before Steam runs any of this code:
 //   1. CCompatManager's "enabled" virtual answers yes and sets the flag it reads.
-//   2. FindToolForTargetApp falls back to Arrack for games with a Windows build and no Mac one.
+//   2. FindToolForTargetApp falls back to Arrack for Windows games without a usable Mac build.
 // Every offset below is checked against the loaded code first. If anything differs, for example
 // after a Steam update, Steam is left alone.
 #include "finder.h"
@@ -18,7 +18,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define TOOL_NAME    "arrack"
+#define TOOL_NAME        "arrack_proton"
+#define LEGACY_TOOL_NAME "arrack"
 #define ENABLED_OFF  0x810
 #define TOOLS_OFF    0x320
 #define COUNT_OFF    0x330
@@ -50,11 +51,20 @@ static uint64_t enabled(uint8_t *self) {
 
 static void *our_tool(uint8_t *mgr) {
     uint8_t *t = *(uint8_t **)(mgr + TOOLS_OFF); int n = *(int *)(mgr + COUNT_OFF);
+    void *legacy = NULL;
     for (int i = 0; t && i < n && i < 4096; i++, t += TOOL_SIZE) {
         const char *name = *(const char **)(t + TOOL_NAME_OFF);
-        if (name && !strcmp(name, TOOL_NAME)) return t;
+        if (!name) continue;
+        if (!strcmp(name, TOOL_NAME)) return t;
+        if (!strcmp(name, LEGACY_TOOL_NAME)) legacy = t;
     }
-    return NULL;
+    return legacy;
+}
+
+static bool use_windows_build(uint32_t app, uint32_t os) {
+    if (os == ~0u || !(os & OS_WINDOWS)) return false;
+    // Metal Gear Rising ships an i386 Mac launcher that fails with OS error 86.
+    return !(os & OS_MAC) || app == 235460;
 }
 
 static void *find_tool(void *mgr, uint32_t app) {
@@ -62,17 +72,28 @@ static void *find_tool(void *mgr, uint32_t app) {
     if (tool || !app || !((uint8_t *)mgr)[ENABLED_OFF]) return tool;
     if (find_mapping(mgr, app)) return NULL;            // the user made a choice for this game
     uint32_t os = valid_platforms(mgr, app);
-    if (os == ~0u || !(os & OS_WINDOWS) || (os & OS_MAC)) return NULL;
+    if (!use_windows_build(app, os)) return NULL;
     static bool told; void *ours = our_tool(mgr);
-    if (!told) { told = true; note("first Windows-only game %u: %s", app, ours ? "using Arrack" : "Arrack tool not registered"); }
+    if (!told) { told = true; note("first Windows fallback %u: %s", app, ours ? "using Arrack" : "Arrack tool not registered"); }
     return ours;
 }
 
+#ifdef ARRACK_TESTING
+int arrack_fail_protect;
+#endif
+static int protect(uintptr_t page, size_t len, vm_prot_t flags) {
+#ifdef ARRACK_TESTING
+    if (arrack_fail_protect && !--arrack_fail_protect) return 0;
+#endif
+    return vm_protect(mach_task_self(), page, len, 0, flags) == KERN_SUCCESS;
+}
+
+// Zero means untouched. Negative means the copy succeeded but restoring protection failed.
 static int write_mem(uintptr_t at, const void *data, size_t n, vm_prot_t after) {
     uintptr_t page = at & ~(uintptr_t)(vm_page_size - 1); size_t len = at + n - page;
-    if (vm_protect(mach_task_self(), page, len, 0, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) return 0;
+    if (!protect(page, len, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY)) return 0;
     memcpy((void *)at, data, n);
-    return !vm_protect(mach_task_self(), page, len, 0, after);
+    return protect(page, len, after) ? 1 : -1;
 }
 
 static int contains(uintptr_t fn, uintptr_t end, const char *bytes, size_t n) {
@@ -130,18 +151,34 @@ int arrack_patch(const struct mach_header_64 *mh, intptr_t slide) {
     if (vm_allocate(mach_task_self(), &tramp, vm_page_size, VM_FLAGS_ANYWHERE)) { note("Steam left alone: no memory"); return 0; }
     uintptr_t back = find + sizeof prologue;
     memcpy((void *)tramp, prologue, sizeof prologue); memcpy(jmp + 6, &back, 8); memcpy((char *)tramp + sizeof prologue, jmp, sizeof jmp);
-    if (vm_protect(mach_task_self(), tramp, vm_page_size, 0, VM_PROT_READ | VM_PROT_EXECUTE)) { note("Steam left alone: no executable memory"); return 0; }
+    if (vm_protect(mach_task_self(), tramp, vm_page_size, 0, VM_PROT_READ | VM_PROT_EXECUTE)) { vm_deallocate(mach_task_self(), tramp, vm_page_size); note("Steam left alone: no executable memory"); return 0; }
     orig_find_tool = (find_tool_fn)tramp; find_mapping = (find_mapping_fn)map; valid_platforms = (platforms_fn)plat; manager_vtable = vt;
 
     uint8_t entry[15]; uintptr_t to = (uintptr_t)find_tool; memcpy(jmp + 6, &to, 8); memcpy(entry, jmp, 14); entry[14] = 0x90;
-    if (!write_mem(find, entry, sizeof entry, VM_PROT_READ | VM_PROT_EXECUTE)) { note("could not patch the tool lookup"); return 0; }
     uintptr_t yes = (uintptr_t)enabled;
-    if (!write_mem(vt, &yes, sizeof yes, VM_PROT_READ)) { note("could not patch the enabled query"); return 0; }
+    const vm_prot_t rx = VM_PROT_READ | VM_PROT_EXECUTE;
+    int first = write_mem(find, entry, sizeof entry, rx);
+    int second = first == 1 ? write_mem(vt, &yes, sizeof yes, VM_PROT_READ) : 0;
+    if (second != 1) {
+        // Roll back even when a copy succeeded and its final protection change failed.
+        int table_ok = !second || write_mem(vt, &getter, sizeof getter, VM_PROT_READ) == 1;
+        int code_ok = !first || write_mem(find, prologue, sizeof prologue, rx) == 1;
+        if (!table_ok || !code_ok) {
+            note("rollback incomplete; quit Steam and restart without Arrack");
+            return 0; // keep any still-referenced trampoline alive
+        }
+        orig_find_tool = NULL; find_mapping = NULL; valid_platforms = NULL; manager_vtable = 0;
+        vm_deallocate(mach_task_self(), tramp, vm_page_size);
+        note("Steam unchanged after a protection failure");
+        return 0;
+    }
     note("ready: enabled query at 0x%lx, tool lookup at 0x%lx", getter - slide, find - slide);
     return 1;
 }
 
 #ifdef ARRACK_TESTING
+bool arrack_test_windows(uint32_t app, uint32_t os) { return use_windows_build(app, os); }
+void *arrack_test_our_tool(void *mgr) { return our_tool(mgr); }
 uintptr_t arrack_test_vtable(void) { return manager_vtable; }
 #endif
 

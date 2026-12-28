@@ -6,6 +6,7 @@
 | `dxmt-0.81-dx12.patch` | DXMT v0.81, after the one above | [DirectX 12](dx12.md) on AMD cards, experimental |
 | `wine-11.23-darwin-msync.patch` | Wine 11.23 | Windows sync objects in shared memory (from Blacksmith) |
 | `wine-11.23-display-lock.patch` | Wine 11.23 | fixes a deadlock when a game changes displays |
+| `wine-11.23-wow64-ss.patch` | Wine 11.23 | restores the 32-bit stack selector after macOS OpenGL calls (fixes Metal Gear Rising) |
 
 The DXMT patch has grown past its name:
 
@@ -19,6 +20,37 @@ The DXMT patch has grown past its name:
 
 The slot and index fixes were found through Madeira, which has its own versions. `tests/rebind.c` checks both.
 
-`bin/build-dx12` builds DXMT with both of its patches. There is no script for the others yet. Built files go in `build/patched/`, laid out like `engine/run/`
-(for example `build/patched/lib/wine/x86_64-windows/d3d11.dll`), and `bin/build-engine` copies them in.
-DXMT's Windows files also need `winebuild --builtin FILE`, or Wine won't use them.
+## Patched DX11 build
+
+After standard setup, run `bin/build-patched` to create `engine/patched` (pass `--rebuild`
+to replace an idle existing build safely). It verifies the Wine and FreeType archives, builds
+Wine with Darwin msync, display locking, and the WoW64 stack-selector fix (`wow64cpu.dll`),
+and applies the split tessellation fix to a clean copy of DXMT. See `build/patched-wine.log`
+and `build/dx12-build.log` for compiler output. The DXMT build script is shared with DX12.
+
+Once `engine/patched` is built, `bin/arrack-run` uses it automatically for every game while
+leaving `engine/run` untouched. Set `ARRACK_ENGINE` in a game's `settings` file to pick
+`engine/run`, `engine/dx12`, or a custom build instead. Keep the matching Wine server and
+libraries together (server protocol 989 versus 988). Run `make test-dx11` for pixel checks
+(including loop guards and split tessellation) and
+`ARRACK_ENGINE="$PWD/engine/patched" make test-play test-audio test-gpu`
+for the launcher, playback and rendering checks. These use test programs, not retail games.
+The separate `bin/build-dx12` command builds the experimental DirectX 12 engine.
+
+## Metal Gear Rising: Revengeance (Steam 235460)
+
+After [setup](install.md), start Steam through Arrack. When `engine/patched` is built, it
+already includes the fix and is used automatically. Otherwise, first launch runs `bin/build-mgrr`
+to clone `engine/run` into `engine/mgrr` with only `wow64cpu.dll` replaced.
+Steam may replace the obsolete 32-bit Mac port with Windows files. Explicit compatibility
+choices and custom engines still take priority. Keep a backup of saves before switching platforms.
+
+The game uses Direct3D 9 through WineD3D. On the test x86 Mac setup, OpenGL calls
+could return with a null stack selector. Wine then reported a stack overflow on the next
+32-bit push. `wine-11.23-wow64-ss.patch` restores the selector before returning to
+32-bit code. Rebuild `engine/mgrr` after changing `engine/run` if you use the fallback path.
+
+Run `tests/mgrr.sh` to check an existing session or `tests/mgrr.sh --launch` to
+request Play from an already running Arrack Steam session. It watches for the title
+movie for up to two minutes. Opening that file proves startup progress only.
+An earlier manual test reached the tutorial. Combat still needs separate verification.

@@ -2,7 +2,7 @@
 {
   "compat_tools"
   {
-    "arrack"
+    "arrack_proton"
     {
       "install_path" "."
       "display_name" "Arrack (Wine + DXMT)"

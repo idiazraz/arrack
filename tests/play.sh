@@ -1,7 +1,12 @@
 #!/bin/bash
 # Presses "Play" the way Steam does, with brand-new prefixes. Stand-in Steam, or --steam for the real one.
 cd "$(dirname "$0")/.." || exit 1
-t=$(mktemp -d "$PWD/build/play.XXXXXX"); real="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS"
+t=$(mktemp -d "$PWD/build/play.XXXXXX") || exit 1; real="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS"
+# Use the just-built launcher, even if the installed engine predates this checkout.
+cp -cRH "${ARRACK_ENGINE:-$PWD/engine/run}" "$t/engine" || exit 1
+[ -d "$t/engine" ] && [ ! -L "$t/engine" ] || exit 1
+export ARRACK_ENGINE="$t/engine"
+cp build/winsteam/* "$ARRACK_ENGINE/lib/winsteam/" || exit 1
 steam=$PWD/build/fakesteam id=480; [ "${1:-}" = --steam ] && steam=$real id=0
 tool="$PWD/addon/tools/arrack/./run"
 one() { # bits
@@ -15,9 +20,11 @@ one() { # bits
     want "$1" "GAME PASS"; want "$1" "$1-bit steam-process=1 user=1"; want "$1" "arg=two words"; want "$1" "inside-steamclient=1"
     want "$1" "child done"; want "$1" "game finished, exit code 5"; want "$1" "$1 bit
 arg="
+    case "$log" in *"child done"*"game finished, exit code 5"*) ;; *) bad=1; echo "FAIL $1-bit: launcher did not wait for child" ;; esac
     [ $rc = 5 ] || { bad=1; echo "FAIL $1-bit: exit code $rc"; }
     [ $bad = 0 ] && echo "ok   $1-bit Play path, $((SECONDS-s))s" || { echo "$log" | tail -30; }
-    WINEPREFIX="$data/pfx" engine/run/bin/wineserver -w & local w=$!; ( sleep 8; kill $w 2>/dev/null ) & wait $w 2>/dev/null
+    if [ "$rc" = 143 ]; then WINEPREFIX="$data/pfx" "$ARRACK_ENGINE/bin/wineserver" -k; fi
+    WINEPREFIX="$data/pfx" "$ARRACK_ENGINE/bin/wineserver" -w & local w=$!; ( sleep 8; kill $w 2>/dev/null ) & wait $w 2>/dev/null
     return $bad
 }
 one 64 & a=$!; one 32 & b=$!; rc=0; wait $a || rc=1; wait $b || rc=1

@@ -1,8 +1,15 @@
-// Run with the add-on inserted: tries to retake steam:// links as Steam does, which must change nothing.
+// Verify dyld routed the call to our add-on before attempting it. Never change a real default.
 #import <Cocoa/Cocoa.h>
-static NSString *now(void) { return [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:[NSURL URLWithString:@"steam://x"]].path; }
-int main(void) { @autoreleasepool {
-    NSString *before = now(); LSSetDefaultHandlerForURLScheme(CFSTR("steam"), CFSTR("com.valvesoftware.steam")); sleep(1);
-    int ok = before && [now() isEqualToString:before] && ![before isEqualToString:@"/Applications/Steam.app"];
-    printf("%s  steam:// links stay with %s\n", ok ? "ok  " : "FAIL", now().lastPathComponent.UTF8String); return !ok;
-} }
+#include <dlfcn.h>
+int main(void) {
+    Dl_info info;
+    if (!getenv("ARRACK_KEEP_LINKS") || !dladdr((void *)LSSetDefaultHandlerForURLScheme, &info) ||
+        !strstr(info.dli_fname, "/arrack-addon.dylib")) {
+        puts("FAIL  link handler not interposed");
+        return 1;
+    }
+    if (LSSetDefaultHandlerForURLScheme(CFSTR("steam"), NULL) ||
+        LSSetDefaultHandlerForURLScheme(CFSTR("steamlink"), NULL)) return 1;
+    puts("ok    both Steam link schemes intercepted");
+    return 0;
+}

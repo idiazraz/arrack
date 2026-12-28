@@ -1,0 +1,11 @@
+--- a/dlls/wow64cpu/cpu.c
++++ b/dlls/wow64cpu/cpu.c
+@@ -269,5 +269,8 @@
+                    "movl 0xbc(%r13),%edx\n\t"   /* context->SegCs */
+                    "movl %edx,4(%rsp)\n\t"
+                    "movl 0xc4(%r13),%r14d\n\t"  /* context->Esp */
++                   /* macOS can return from OpenGL with a null SS. Restore the
++                    * 32-bit stack selector before switching back to compatibility mode. */
++                   "movw ss32_sel(%rip),%ss\n\t"
+                    "xchgq %r14,%rsp\n\t"
+                    "ljmp *(%r14)" )

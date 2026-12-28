@@ -14,8 +14,26 @@
 
 struct stream { AURenderCallbackStruct real; float last; int in_gap; unsigned blocks, longest, frames, gap_frames; };
 static atomic_uint gaps;
-static int print;
+static int print, mic_policy = -1; // -1 = auto (check TCC), 0 = allow, 1 = disable
+static atomic_flag mic_warned = ATOMIC_FLAG_INIT;
 unsigned arrack_sound_gaps(void) { return atomic_exchange(&gaps, 0); }
+
+#ifdef ARRACK_AUDIO_TEST
+static long mic_auth_status(void) { return arrack_test_mic_auth(); }
+#else
+#include <CoreFoundation/CoreFoundation.h>
+#include <dlfcn.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+static long mic_auth_status(void) {
+    static void *avf;
+    if (!avf) avf = dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY);
+    Class cls = objc_getClass("AVCaptureDevice");
+    SEL sel = sel_registerName("authorizationStatusForMediaType:");
+    if (!cls || !sel) return -1;
+    return ((long (*)(id, SEL, CFStringRef))objc_msgSend)((id)cls, sel, CFSTR("soun"));
+}
+#endif
 
 static OSStatus render(void *user, AudioUnitRenderActionFlags *f, const AudioTimeStamp *t, UInt32 bus, UInt32 n, AudioBufferList *b) {
     struct stream *s = user;
@@ -41,6 +59,23 @@ static OSStatus render(void *user, AudioUnitRenderActionFlags *f, const AudioTim
     return r;
 }
 static OSStatus my_unit_set(AudioUnit a, AudioUnitPropertyID p, AudioUnitScope sc, AudioUnitElement e, const void *d, UInt32 n) {
+    // Wine opens a HAL input stream by enabling bus 1 before selecting the device.
+    // Decline early when opted out or when macOS microphone permission is missing so games do not hang.
+    if (p == kAudioOutputUnitProperty_EnableIO && sc == kAudioUnitScope_Input &&
+        e == 1 && d && n == sizeof(UInt32) && *(const UInt32 *)d) {
+        if (mic_policy == 1) {
+            if (print) fprintf(stderr, "arrack: declined audio input request\n");
+            return kAudioUnitErr_CannotDoInCurrentContext;
+        }
+        if (mic_policy == -1) {
+            long st = mic_auth_status();
+            if (st >= 0 && st != 3) {
+                if (!atomic_flag_test_and_set(&mic_warned))
+                    fprintf(stderr, "arrack: microphone permission not granted (status %ld); skipping audio input to avoid freezing. Grant Microphone access to Steam in System Settings -> Privacy & Security -> Microphone, or set ARRACK_DISABLE_MIC=0 to prompt.\n", st);
+                return kAudioUnitErr_CannotDoInCurrentContext;
+            }
+        }
+    }
     struct stream *s;
     if (p != kAudioUnitProperty_SetRenderCallback || !d || n < sizeof s->real || !((const AURenderCallbackStruct *)d)->inputProc || !(s = calloc(1, sizeof *s)))
         return AudioUnitSetProperty(a, p, sc, e, d, n);
@@ -58,6 +93,16 @@ static OSStatus my_set(AudioObjectID dev, const AudioObjectPropertyAddress *a, U
     }
     return AudioObjectSetPropertyData(dev, a, qn, q, n, data);
 }
-__attribute__((constructor)) static void start(void) { const char *s = getenv("ARRACK_SOUND_LOG"); print = s && *s == '1'; }
+__attribute__((constructor)) static void start(void) {
+    const char *s = getenv("ARRACK_SOUND_LOG");
+    print = s && *s == '1';
+    s = getenv("ARRACK_DISABLE_MIC");
+    if (s && s[0] == '1' && s[1] == 0) mic_policy = 1;
+    else if (s && s[0] == '0' && s[1] == 0) mic_policy = 0;
+    else mic_policy = -1;
+}
+#ifndef ARRACK_AUDIO_TEST
 __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *new, *old; } swaps[] = {
     {(const void *)my_set, (const void *)AudioObjectSetPropertyData}, {(const void *)my_unit_set, (const void *)AudioUnitSetProperty}};
+
+#endif

@@ -27,6 +27,7 @@ doctor: build/doctor
 	./build/doctor
 test: all
 	bash -n bin/arrack-run
+	build/audio-policy
 	tests/run.sh
 # Needs the unpacked engine. Shows a small window for 4 seconds.
 test-gpu: all build/capture.dylib build/d3d11.exe
@@ -90,3 +91,20 @@ build/keys-test: tests/keys.m src/keys.m | build
 test-keys: build/keys-test
 	build/keys-test
 .PHONY: test-dx12 test-keys test-setup winsteam test-play all doctor test test-gpu test-bridge test-steam test-addon
+
+.PHONY: test-audio
+test-audio: build/winbridge.dylib build/sound.exe
+	tests/audio.sh
+
+build/audio-policy: tests/audio-policy.c src/audio.c | build
+	clang $(CFLAGS) -Wno-unused-function -framework CoreAudio -o $@ $<
+test: build/audio-policy
+
+build/displays.exe: tests/displays.c | build
+	$(MINGW) -O2 -Wall $< -o $@
+DX11_CHECKS := build/clear.exe build/cbuffer.exe build/rebind.exe build/uploads.exe build/loops.exe build/tess.exe
+$(filter-out build/tess.exe,$(DX11_CHECKS)): build/%.exe: tests/%.c | build
+	$(MINGW) -O2 -Wall $< -o $@ -ld3d11 -ld3dcompiler_47 -luuid
+.PHONY: test-dx11
+test-dx11: $(DX11_CHECKS) build/winbridge.dylib
+	tests/dx11.sh

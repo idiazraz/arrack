@@ -4,8 +4,6 @@
 set -euo pipefail
 
 root=${ARRACK_HOME:-$HOME/Library/Application Support/Arrack}
-engine=${ARRACK_ENGINE:-$(cd "$(dirname "$0")/.." && pwd)/engine/run}
-wine=$engine/bin/wine
 hud=0 debug=0 appid=
 die() { echo "arrack: $*" >&2; exit 1; }
 
@@ -21,7 +19,20 @@ done
 exe=$1; shift
 case "$appid" in ''|*[!0-9]*) die "bad or missing appid '$appid'" ;; esac
 [ -f "$exe" ] || die "game not found: $exe"
+repo=$(cd "$(dirname "$0")/.." && pwd)
+if [ -n "${ARRACK_ENGINE:-}" ]; then
+    engine=$ARRACK_ENGINE
+elif [ -x "$repo/engine/patched/bin/wine" ]; then
+    engine=$repo/engine/patched
+elif [ "$appid" = 235460 ]; then
+    engine=$repo/engine/mgrr
+    [ -x "$engine/bin/wine" ] || "$(dirname "$0")/build-mgrr"
+else
+    engine=$repo/engine/run
+fi
+wine=$engine/bin/wine
 [ -x "$wine" ] || die "Wine engine not installed at $wine"
+echo "arrack: engine=$engine" >&2
 
 # One prefix per game, like Proton's compatdata.
 export WINEPREFIX="${ARRACK_PREFIX:-$root/compatdata/$appid/pfx}"
@@ -52,14 +63,139 @@ if [ ! -f "$WINEPREFIX/.arrack-ready" ]; then
     echo "arrack: setting up Windows for this game" >&2
     # Normally a clone of the ready-made one from bin/build-engine, which takes a second.
     if [ -d "$engine/template" ] && [ ! -e "$WINEPREFIX/system.reg" ]; then
-        rmdir "$WINEPREFIX" 2>/dev/null || die "unexpected files in $WINEPREFIX"
-        cp -cR "$engine/template" "$WINEPREFIX" 2>/dev/null || { rm -rf "$WINEPREFIX"; cp -R "$engine/template" "$WINEPREFIX"; }
+        if rmdir "$WINEPREFIX" 2>/dev/null; then
+            cp -cR "$engine/template" "$WINEPREFIX" 2>/dev/null || { rm -rf "$WINEPREFIX"; cp -R "$engine/template" "$WINEPREFIX"; }
+        else
+            # Preserve pre-populated files (for example Steam Cloud pre-sync under users/steamuser).
+            cp -Rn "$engine/template/." "$WINEPREFIX/" || die "couldn't merge Windows template into $WINEPREFIX"
+        fi
     fi
     [ -f "$WINEPREFIX/system.reg" ] || DYLD_INSERT_LIBRARIES="$bridge" "$wine" wineboot --init >&2 || die "couldn't create the Windows folder"
     "$engine/bin/wineserver" -w || true
     [ -d "$c/windows/syswow64" ] || die "the Windows folder is incomplete"
     touch "$WINEPREFIX/.arrack-ready"
 fi
+# Map Steam's Proton cloud paths (users/steamuser and legacy Windows aliases) onto the Wine user folder.
+ensure_cloud_links() {
+    local wineuser u
+    wineuser=${USER:-$(id -un)}
+    u="$c/users/$wineuser"
+    mkdir -p "$u/AppData/Local" "$u/AppData/LocalLow" "$u/AppData/Roaming" "$u/Saved Games"
+    [ -e "$u/Documents" ] || [ -L "$u/Documents" ] || mkdir -p "$u/Documents"
+    if [ "$wineuser" != steamuser ] && [ -d "$c/users/steamuser" ] && [ ! -L "$c/users/steamuser" ]; then
+        python3 - "$c/users/steamuser" "$u" <<'INNER_PY'
+import filecmp, os, shutil, sys
+
+src_root, dst_root = sys.argv[1], sys.argv[2]
+aliases = (
+    ("My Documents", "Documents"),
+    ("Local Settings/Application Data", "AppData/Local"),
+    ("Application Data", "AppData/Roaming"),
+)
+
+def map_rel(rel_path):
+    posix = rel_path.replace(os.sep, "/")
+    for src_prefix, dst_prefix in aliases:
+        if posix == src_prefix:
+            return dst_prefix
+        if posix.startswith(src_prefix + "/"):
+            return dst_prefix + posix[len(src_prefix):]
+    return posix
+
+def regular_same(a, b):
+    return (
+        not os.path.islink(a)
+        and not os.path.islink(b)
+        and os.path.isfile(a)
+        and os.path.isfile(b)
+        and filecmp.cmp(a, b, shallow=False)
+    )
+
+moves = []
+identicals = []
+conflicts = []
+seen_dst = {}
+
+# Phase 1: scan without modifying any files so conflicts never leave partial moves.
+for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+    for dname in dirnames:
+        dp_dir = os.path.join(dirpath, dname)
+        if os.path.islink(dp_dir):
+            conflicts.append(os.path.relpath(dp_dir, src_root))
+    for fname in filenames:
+        sp = os.path.join(dirpath, fname)
+        rel = os.path.relpath(sp, src_root)
+        dst_rel = map_rel(rel)
+        dp = os.path.join(dst_root, *dst_rel.split("/"))
+
+        anc = os.path.dirname(dst_rel)
+        bad_anc = False
+        while anc and anc != ".":
+            ap = os.path.join(dst_root, *anc.split("/"))
+            if os.path.lexists(ap) and not os.path.isdir(ap):
+                bad_anc = True
+                break
+            anc = os.path.dirname(anc)
+        if bad_anc:
+            conflicts.append(rel)
+            continue
+
+        if dp in seen_dst:
+            if regular_same(sp, seen_dst[dp]):
+                identicals.append(sp)
+            else:
+                conflicts.append(rel)
+            continue
+
+        if os.path.lexists(dp):
+            if os.path.exists(sp) and os.path.exists(dp) and os.path.samefile(sp, dp):
+                continue
+            if regular_same(sp, dp):
+                identicals.append(sp)
+            else:
+                conflicts.append(rel)
+        else:
+            seen_dst[dp] = sp
+            moves.append((sp, dp))
+
+if conflicts:
+    sys.stderr.write(
+        f"arrack: kept existing users/steamuser untouched ({len(conflicts)} conflict(s) with users/{os.path.basename(dst_root)}; no files moved or overwritten)\n"
+    )
+    sys.exit(0)
+
+# Phase 2: commit only when zero conflicts were found.
+for sp, dp in moves:
+    os.makedirs(os.path.dirname(dp), exist_ok=True)
+    shutil.move(sp, dp)
+for sp in identicals:
+    os.unlink(sp)
+for dirpath, _, _ in os.walk(src_root, topdown=False, followlinks=False):
+    if dirpath == src_root:
+        continue
+    try:
+        os.rmdir(dirpath)
+    except OSError:
+        pass
+if not os.listdir(src_root):
+    os.rmdir(src_root)
+else:
+    sys.stderr.write(
+        f"arrack: kept existing users/steamuser because unexpected entries remain\n"
+    )
+INNER_PY
+    fi
+    if [ "$wineuser" != steamuser ] && [ ! -e "$c/users/steamuser" ] && [ ! -L "$c/users/steamuser" ]; then
+        ln -s "$wineuser" "$c/users/steamuser"
+    fi
+    [ -e "$u/My Documents" ] || [ -L "$u/My Documents" ] || ln -s "Documents" "$u/My Documents"
+    [ -e "$u/Application Data" ] || [ -L "$u/Application Data" ] || ln -s "AppData/Roaming" "$u/Application Data"
+    if [ ! -e "$u/Local Settings/Application Data" ] && [ ! -L "$u/Local Settings/Application Data" ]; then
+        mkdir -p "$u/Local Settings"
+        ln -s "../AppData/Local" "$u/Local Settings/Application Data"
+    fi
+}
+ensure_cloud_links
 put() { # source, target
     [ -f "$1" ] || die "engine file missing: $1, run bin/build-engine"
     cmp -s "$1" "$2" || { mkdir -p "$(dirname "$2")"; cp -c "$1" "$2.new" 2>/dev/null || cp "$1" "$2.new"; mv -f "$2.new" "$2"; }

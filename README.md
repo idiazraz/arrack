@@ -69,7 +69,7 @@ Tested on one machine so far: an x86 system with an AMD Radeon RX 6000-series ca
 | Metal Gear Rising: Revengeance | Lethal Company |
 | --- | --- |
 | [![Raiden in the VR movement tutorial](docs/assets/screenshots/mgrr.png)](docs/assets/screenshots/mgrr.png) | [![Brightness setup with the Confirm button](docs/assets/screenshots/lethal-company.png)](docs/assets/screenshots/lethal-company.png) |
-| Reached the tutorial with a local Wine fix that isn't in this repository yet. | DirectX 11 rendered the setup screen, then the game froze before gameplay. |
+| Reached the title movie through Steam on the patched engine (earlier manual run reached the tutorial; combat unverified). | Held 180 fps on startup through Steam with the microphone guard active (multiplayer and voice chat unverified). |
 
 ## Tried a game?
 

@@ -49,6 +49,24 @@ static WCHAR *skip(WCHAR *p) {
     return p;
 }
 
+/* Wine can start its desktop and console host inside the game's job. They
+ * outlive the game. Never stop them or ignore unknown or inaccessible children. */
+static int only_helpers(HANDLE job) {
+    struct { DWORD assigned, count; ULONG_PTR ids[2]; } p;
+    if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, &p, sizeof p, NULL)
+        || p.assigned != p.count || p.count > 2) return 0;
+    for (DWORD i = 0; i < p.count; i++) {
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)p.ids[i]);
+        WCHAR path[MAX_PATH]; DWORD n = MAX_PATH;
+        if (!h) return 0;
+        BOOL ok = QueryFullProcessImageNameW(h, 0, path, &n);
+        CloseHandle(h);
+        if (!ok || (lstrcmpiW(path, L"C:\\windows\\system32\\conhost.exe") &&
+                    lstrcmpiW(path, L"C:\\windows\\system32\\explorer.exe"))) return 0;
+    }
+    return 1;
+}
+
 int wmain(int argc, WCHAR **argv) {
     char id[32] = "", key[96]; DWORD user, rc = 1; WCHAR *game, *cut, dir[4096], *line; size_t n;
     if (argc < 2) { say("no game given"); return 1; }
@@ -105,10 +123,13 @@ int wmain(int argc, WCHAR **argv) {
     /* Setup may leave a helper running on purpose, so only the setup itself is waited for. */
     int tracked = !getenv("ARRACK_SETUP") && AssignProcessToJobObject(job, pi.hProcess);
     ResumeThread(pi.hThread); say("game started");
+    WaitForSingleObject(pi.hProcess, INFINITE);
     if (tracked) for (DWORD msg; ;) {
         ULONG_PTR k; OVERLAPPED *o;
-        if (!GetQueuedCompletionStatus(port, &msg, &k, &o, INFINITE) || msg == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) break;
-    } else WaitForSingleObject(pi.hProcess, INFINITE);
+        if (GetQueuedCompletionStatus(port, &msg, &k, &o, 1000)) {
+            if (msg == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO) break;
+        } else if (GetLastError() != WAIT_TIMEOUT || only_helpers(job)) break;
+    }
     GetExitCodeProcess(pi.hProcess, &rc);
     if (*id) number(HKEY_CURRENT_USER, key, "Running", 0);
     say("game finished, exit code %lu", rc);
