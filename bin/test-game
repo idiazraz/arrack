@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
 import subprocess
 import sys
 import time
@@ -213,12 +212,12 @@ def parse_cloud_delta(lines, appid):
     }
 
 
-def find_game_pids(installdir):
+def game_images(installdir):
     # macOS comm excludes arguments. An installer may have the game path in its arguments.
     out = run_cmd(["ps", "-axo", "pid=,comm="]).stdout
     needle = f"/{installdir}/".lower()
     win_needle = f"\\{installdir}\\".lower()
-    pids = []
+    images = {}
     for line in out.splitlines():
         line = line.strip()
         if not line:
@@ -239,14 +238,44 @@ def find_game_pids(installdir):
             continue
         if not cmd.endswith(".exe") or any(ig in cmd for ig in IGNORED_EXES):
             continue
-        pids.append(pid)
-    return pids
+        images[pid] = raw.replace("/", "\\").rsplit("\\", 1)[-1]
+    return images
 
 
-def count_gpu_restarts():
-    if not DIAG.is_dir():
-        return 0
-    return sum(1 for _ in DIAG.glob("*.gpuRestart"))
+def find_game_pids(installdir):
+    return list(game_images(installdir))
+
+
+def gpu_reports():
+    return {p.name for p in DIAG.glob("*.gpuRestart")}
+
+
+def close_test_game(compat, installdir, seen, log):
+    images = game_images(installdir)
+    if not images:
+        return "exited"
+    targets = {name for pid, name in images.items() if pid in seen}
+    if not targets or set(images) - seen:
+        return "still_running"
+    engine = parse_arrack_log(log)["engine"]
+    prefix = compat / "pfx"
+    if engine not in {"run", "patched", "dx12", "mgrr"} or not (prefix / "system.reg").is_file():
+        return "still_running"
+    # Wine taskkill without /F posts WM_CLOSE. Never force past a save prompt.
+    cmd = [str(REPO / "engine" / engine / "bin/wine"), r"C:\windows\system32\taskkill.exe"]
+    for name in sorted(targets):
+        cmd.extend(["/IM", name])
+    env = dict(os.environ, WINEPREFIX=str(prefix), WINEDEBUG="-all",
+               WINEDLLOVERRIDES="winemenubuilder.exe=d")
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=8, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    for _ in range(15):
+        if not find_game_pids(installdir):
+            return "window_close"
+        time.sleep(1)
+    return "still_running"
 
 
 def get_arrack_steam_pid():
@@ -260,11 +289,6 @@ def get_arrack_steam_pid():
     if f"arrack[{pid}]: ready" not in log.read_text(errors="replace"):
         return None
     return pid
-
-
-def steam_exe_alive():
-    out = run_cmd(["ps", "-axo", "args="]).stdout.lower()
-    return "steam.exe" in out
 
 
 def render_markdown(db):
@@ -424,7 +448,15 @@ def main():
     log_path = compat / "arrack.log"
     cloud_path = STEAM / "logs/cloud_log.txt"
 
-    gpu_before = count_gpu_restarts()
+    previous = json.loads(args.db.read_text())["games"] if args.db.is_file() else []
+    if any(g["appid"] == args.appid and g.get("gpu_resets_delta") for g in previous):
+        sys.exit("Prior GPU reset recorded. Skip unattended testing and investigate manually.")
+    gpu_before = gpu_reports()
+    new_reports = set()
+    launch_ns = time.time_ns()
+
+    def fresh(path):
+        return path.is_file() and path.stat().st_mtime_ns >= launch_ns
     cloud_lines_before = len(cloud_path.read_text(errors="replace").splitlines()) if cloud_path.is_file() else 0
 
     if find_game_pids(info["installdir"]):
@@ -449,6 +481,9 @@ def main():
             seen_pids.update(pids)
             if started_at is None:
                 started_at = now
+        new_reports.update(gpu_reports() - gpu_before)
+        if new_reports:
+            break
         if started_at is None:
             if now - t0 >= args.startup_timeout:
                 break
@@ -456,7 +491,7 @@ def main():
             if not pids:
                 exited_early = True
                 break
-            if fps_path.is_file():
+            if fresh(fps_path):
                 sz = fps_path.stat().st_size
                 if sz > last_fps_size:
                     last_fps_size = sz
@@ -470,39 +505,20 @@ def main():
 
     uptime_s = round((time.monotonic() - started_at), 1) if started_at is not None else 0.0
 
-    # Only signal game processes observed during this test.
-    remaining = seen_pids.intersection(find_game_pids(info["installdir"]))
-    clean_exit = started_at is not None and not remaining
-    if remaining:
-        for pid in remaining:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            if not find_game_pids(info["installdir"]) and not steam_exe_alive():
-                break
-            time.sleep(1)
-        still = remaining.intersection(find_game_pids(info["installdir"]))
-        if still:
-            for pid in still:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+    shutdown = close_test_game(compat, info["installdir"], seen_pids,
+                               log_path.read_text(errors="replace") if fresh(log_path) else "")
+    clean_exit = started_at is not None and shutdown != "still_running"
     time.sleep(3)
-
-    gpu_after = count_gpu_restarts()
-    fps = parse_fps_log(fps_path.read_text(errors="replace") if fps_path.is_file() else "")
-    alog = parse_arrack_log(log_path.read_text(errors="replace") if log_path.is_file() else "")
+    new_reports.update(gpu_reports() - gpu_before)
+    fps = parse_fps_log(fps_path.read_text(errors="replace") if fresh(fps_path) else "")
+    alog = parse_arrack_log(log_path.read_text(errors="replace") if fresh(log_path) else "")
     clines = cloud_path.read_text(errors="replace").splitlines()[cloud_lines_before:] if cloud_path.is_file() else []
     cloud = parse_cloud_delta(clines, args.appid)
 
     su = compat / "pfx/drive_c/users/steamuser"
     steamuser_symlink = su.is_symlink() if su.exists() or su.is_symlink() else None
 
-    gpu_delta = gpu_after - gpu_before
+    gpu_delta = len(new_reports)
     if gpu_delta > 0:
         status = "gpu_reset"
     elif started_at is None:
@@ -542,6 +558,7 @@ def main():
         "anti_cheat": layout["anti_cheat"],
         "gpu_resets_delta": gpu_delta,
         "exit_code": alog["exit_code"],
+        "shutdown": shutdown,
         "clean_exit": clean_exit and alog["exit_code"] == 0,
         "error_highlights": alog["error_highlights"],
         "notes": args.notes or (
@@ -551,9 +568,11 @@ def main():
         ),
     }
     print(json.dumps(result, indent=2))
+    if shutdown == "still_running":
+        sys.exit("Game still open. Check for a prompt and quit manually. Result not saved.")
     if args.record:
         upsert_db(args.db, args.md, result, sysinfo)
-    return 0
+    return 1 if gpu_delta or froze else 0
 
 
 if __name__ == "__main__":

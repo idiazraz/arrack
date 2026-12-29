@@ -26,6 +26,26 @@ with patch.object(mod, "run_cmd", return_value=SimpleNamespace(stdout=processes)
     assert mod.find_game_pids("Demo Game") == [10]
     cmd.assert_called_once_with(["ps", "-axo", "pid=,comm="])
 
+prefix = tmp / "pfx"
+prefix.mkdir()
+(prefix / "system.reg").touch()
+log = "arrack: engine=/repo/engine/patched"
+with patch.object(mod, "game_images", side_effect=[{10: "Demo Game.exe"}, {}]), patch.object(mod.subprocess, "run") as run:
+    assert mod.close_test_game(tmp, "Demo Game", {10}, log) == "window_close"
+    args, kwargs = run.call_args
+    assert args[0][1:] == [r"C:\windows\system32\taskkill.exe", "/IM", "Demo Game.exe"]
+    assert kwargs["env"]["WINEPREFIX"] == str(prefix)
+with patch.object(mod, "game_images", return_value={11: "Other.exe"}), patch.object(mod.subprocess, "run") as run:
+    assert mod.close_test_game(tmp, "Demo Game", {10}, log) == "still_running"
+    run.assert_not_called()
+with patch.object(mod, "DIAG", tmp):
+    first = tmp / "old.gpuRestart"
+    first.touch()
+    before = mod.gpu_reports()
+    first.unlink()
+    (tmp / "new.gpuRestart").touch()
+    assert mod.gpu_reports() - before == {"new.gpuRestart"}
+
 rows = [{"name": "Example", "status": status, "verification": check} for status, check in [
     ("menu", "menu"), ("blocked", "startup"), ("native_mac", "inspect"),
     ("playable_with_issues", "gameplay"), ("experimental", "benchmark")]]
