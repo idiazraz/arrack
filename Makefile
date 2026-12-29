@@ -62,9 +62,9 @@ test-addon: build/arrack-addon.dylib build/addon-test build/links-test
 	ARRACK_KEEP_LINKS=1 DYLD_INSERT_LIBRARIES=build/arrack-addon.dylib build/links-test
 	build/addon-test "$(HOME)/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamclient.dylib"
 M32 := engine/mingw/bin/i686-w64-mingw32-clang
-build/winsteam/steam.exe: winsteam/steam.c
+build/winsteam/steam.exe: winsteam/steam.c winsteam/verisign-g5.h
 	mkdir -p $(@D)
-	$(MINGW) -O2 -Wall -Wno-cast-function-type -municode -mwindows -o $@ $< -luser32 -ladvapi32
+	$(MINGW) -O2 -Wall -Wno-cast-function-type -municode -mwindows -o $@ $< -luser32 -ladvapi32 -lcrypt32 -lntdll
 build/winsteam/steamclient64.dll: winsteam/steamclient.c winsteam/steamclient.def
 	mkdir -p $(@D)
 	$(MINGW) -O2 -Wall -shared -o $@ $^

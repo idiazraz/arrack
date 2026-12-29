@@ -1,0 +1,13 @@
+# Games with their own copy-protection code make Windows system calls directly. On macOS the
+# handler for those left the thread pointing at the Mac's thread data instead of Windows', so the
+# call failed and the game crashed (Metal Gear Solid V). Same change as current upstream Wine.
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -1877,6 +1877,7 @@
+         frame->restore_flags |= CONTEXT_CONTROL;
+     }
+     RIP_sig(sigcontext) = (ULONG64)__wine_syscall_dispatcher_prolog_end_ptr;
++    leave_handler( data, sigcontext );
+ }
+ 
+ 

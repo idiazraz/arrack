@@ -29,6 +29,14 @@ int main(int argc, char **argv) {
     int pipe = c ? ((int (METHOD *)(struct client *))c->vt[0])(c) : 0;
     if (pipe) ((char (METHOD *)(struct client *, int))c->vt[1])(c, pipe);
     printf("pipe=%d inside-steamclient=%d\n", pipe != 0, c && mi.AllocationBase == m);
+    /* Steam's startup wrapper: announce, then wait for Steam's answer. */
+    char ack[64]; snprintf(ack, sizeof ack, "STEAM_START_ACK_EVENT_%lu_1", GetCurrentProcessId());
+    HANDLE consume = CreateSemaphoreA(NULL, 0, 512, "STEAM_DIPC_CONSUME"), ready = CreateEventA(NULL, FALSE, FALSE, ack); HKEY root;
+    ReleaseSemaphore(consume, 1, NULL);
+    printf("startup-answer=%d\n", WaitForSingleObject(ready, 10000) == WAIT_OBJECT_0);
+    /* Seen the same from 32-bit and 64-bit games. */
+    printf("steam-api-root=%d\n", !RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\SystemCertificates\\Root\\Certificates\\"
+           "4EB6D578499B1CCF5F581EAD56BE3D9B6744A5E5", 0, KEY_READ, &root));
     STARTUPINFOA si = {.cb = sizeof si}; PROCESS_INFORMATION pi;
     GetModuleFileNameA(NULL, self, sizeof self); snprintf(line, sizeof line, "\"%s\" --child", self);
     CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);

@@ -21,6 +21,9 @@ lacks "Witcher 3 experimental skipped by default" "$out" "ARRACK_ENGINE="
 out=$("$here/bin/arrack-profile" 292030 --json)
 has "Witcher 3 json marks applied false" "$out" '"applied": false'
 
+out=$("$here/bin/arrack-profile" 620)
+has "Portal 2 verified profile" "$out" "ARRACK_ARGS=-force_vendor_id 0x10DE -force_device_id 0x1180"
+
 out=$("$here/bin/arrack-profile" 99999999)
 [ -z "$out" ] && ok || fail "unknown appid empty" "$out"
 

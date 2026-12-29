@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  macos-build-and-test:
+    name: macOS x86_64 Build & Unit Tests
+    runs-on: macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Environment info
+        run: |
+          uname -a
+          sw_vers
+          clang --version
+          swiftc --version
+
+      - name: Build core libraries and native app
+        run: |
+          make all
+          make app
+
+      - name: Run unit and launcher test suites
+        run: |
+          make test
+          make test-app
+          make test-keys
+
+      - name: Verify shell scripts and Python syntax
+        run: |
+          for f in bin/arrack-run bin/arrack-steam bin/install-app bin/check-cloud bin/build-patched bin/build-dx12 bin/build-engine; do
+            bash -n "$f"
+          done
+          python3 -m py_compile bin/test-game bin/arrack-profile bin/arrack-report bin/check-gpu

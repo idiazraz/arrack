@@ -10,11 +10,18 @@ Each game has a folder, `steamapps/compatdata/<appid>/`, inside your Steam folde
 | `ARRACK_GPU_LOG=1` | writes failed graphics work to the log |
 | `WINEMSYNC=0` | turns off fast sync (needs the msync patch to matter) |
 | `ARRACK_ENGINE=/path/to/engine` | picks a specific engine (for example `engine/run` or `engine/dx12`) instead of the automatic default |
+| `ARRACK_ARGS=-windowed -novid` | adds launch options to the end of the game's command, split at spaces (no quoting); replaces any from the built-in profile |
 | `ARRACK_DISABLE_MIC=1` | always blocks Wine audio input (voice chat unavailable); `=0` allows the macOS prompt |
 
 By default (unset), the updated window adapter (`winbridge.dylib`) checks macOS Microphone
 permission without blocking and skips audio input if permission is not granted. This prevents
 hangs during microphone setup while leaving voice chat working once permission is granted.
+
+## Portal 2
+
+The built-in profile adds `-force_vendor_id 0x10DE -force_device_id 0x1180`, so the game sees an NVIDIA card. With an
+AMD card it asks for shadow textures that Wine's DirectX 9 doesn't have, and maps crash while loading. If you set
+`ARRACK_ARGS` yourself, keep these two options in it.
 
 ## Mortal Kombat X
 

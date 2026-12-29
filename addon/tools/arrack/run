@@ -46,5 +46,9 @@ esac
 if [ "$verb" = waitforexitandrun ] && [ -z "${ARRACK_SETUP:-}" ]; then
     "$root/bin/check-cloud" "${SteamAppId:-${STEAM_COMPAT_APP_ID:-0}}" || :
 fi
+# Extra launch options for this game, split at spaces. Setup programs don't get them.
+if [ -n "${ARRACK_ARGS:-}" ] && [ -z "${ARRACK_SETUP:-}" ] && [ $# -gt 0 ]; then
+    read -r -a extra <<< "$ARRACK_ARGS"; set -- "$@" ${extra[@]+"${extra[@]}"}
+fi
 echo "arrack: $verb $*"
 exec "$root/bin/arrack-run" --appid "${SteamAppId:-${STEAM_COMPAT_APP_ID:-0}}" "$@"

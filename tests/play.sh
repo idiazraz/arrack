@@ -18,6 +18,7 @@ one() { # bits
     wait $p; rc=$?; kill $k 2>/dev/null; log=$(tr -d '\r' < "$data/arrack.log")
     want() { case "$log" in *"$2"*) ;; *) bad=1; echo "FAIL $1-bit: missing '$2'" ;; esac; }
     want "$1" "GAME PASS"; want "$1" "$1-bit steam-process=1 user=1"; want "$1" "arg=two words"; want "$1" "inside-steamclient=1"
+    want "$1" "startup-answer=1"; want "$1" "steam-api-root=1"
     want "$1" "child done"; want "$1" "game finished, exit code 5"; want "$1" "$1 bit
 arg="
     case "$log" in *"child done"*"game finished, exit code 5"*) ;; *) bad=1; echo "FAIL $1-bit: launcher did not wait for child" ;; esac

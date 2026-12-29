@@ -42,6 +42,13 @@ has "skipped cloud rule despite reported sync" "1 skipped sync rules"
 n=$((n+1)); if [ "$status" != 1 ] || [[ $out == *PRIVATE* ]]; then echo "FAIL cloud rule privacy or status"; bad=$((bad+1)); fi
 tool="$here/addon/tools/arrack/run"
 out=$(STEAM_COMPAT_DATA_PATH="$t/data dir" SteamAppId=620 "$tool" waitforexitandrun "$g" -x 2>&1); rc=$?; out=$(cat "$t/data dir/arrack.log"); has "Steam tool prefix" "prefix=$t/data dir/pfx"; has "Steam tool args" "arg=-x"
+has "profile launch options" $'arg=-x\narg=-force_vendor_id\narg=0x10DE'
+printf 'ARRACK_ARGS=-one *\n' > "$t/data dir/settings"
+STEAM_COMPAT_DATA_PATH="$t/data dir" SteamAppId=620 "$tool" waitforexitandrun "$g" -x >/dev/null 2>&1; out=$(cat "$t/data dir/arrack.log")
+has "settings replace profile launch options" $'arg=-x\narg=-one\narg=*'; rm "$t/data dir/settings"
+STEAM_COMPAT_DATA_PATH="$t/data dir" SteamAppId=620 ARRACK_NO_PROFILE=1 "$tool" waitforexitandrun "$g" -x >/dev/null 2>&1; out=$(cat "$t/data dir/arrack.log")
+n=$((n+1)); case "$out" in *force_vendor*) bad=$((bad+1)); echo "FAIL launch options without a profile";; esac
+STEAM_COMPAT_DATA_PATH="$t/data dir" SteamAppId=620 "$tool" waitforexitandrun "$g" -x >/dev/null 2>&1; out=$(cat "$t/data dir/arrack.log")
 has "cloud warning" "1 unresolved download"
 n=$((n+1)); case "$out" in *PRIVATE*) bad=$((bad+1)); echo "FAIL private filename logged";; esac
 n=$((n+1)); [ $rc = 7 ] || { bad=$((bad+1)); echo "FAIL tool rc=$rc"; }

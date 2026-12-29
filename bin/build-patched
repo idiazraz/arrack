@@ -30,7 +30,7 @@ export FREETYPE_CFLAGS="-I$work/freetype-2.15.0/include" FREETYPE_LIBS="-L$root/
 tar xf deps/wine-11.23.tar.xz -C "$work"
 (
     cd "$work/wine-11.23"
-    for p in darwin-msync display-lock wow64-ss winemac-crossover; do patch -p1 -F0 -f < "$root/patches/wine-11.23-$p.patch"; done
+    for p in darwin-msync display-lock wow64-ss winemac-crossover direct-syscall; do patch -p1 -F0 -f < "$root/patches/wine-11.23-$p.patch"; done
     mkdir ../obj; cd ../obj
     # FreeType is bundled with the engine, not installed in the system library path.
     ac_cv_lib_soname_freetype='@loader_path/../../libfreetype.6.dylib' ../wine-11.23/configure --enable-archs=i386,x86_64 --host=x86_64-apple-darwin --without-x \

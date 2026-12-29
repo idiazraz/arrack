@@ -25,6 +25,15 @@
       "experimental": true,
       "engine": "dx12",
       "env": {}
+    },
+    "620": {
+      "name": "Portal 2",
+      "summary": "Reports an NVIDIA card to the game. With an AMD card it asks for shadow textures Wine's DirectX 9 doesn't have, and maps crash while loading.",
+      "verified": true,
+      "experimental": false,
+      "env": {
+        "ARRACK_ARGS": "-force_vendor_id 0x10DE -force_device_id 0x1180"
+      }
     }
   }
 }

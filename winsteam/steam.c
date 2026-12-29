@@ -3,7 +3,10 @@
  * has exited. Behaviour follows Valve's steam_helper in Proton.
  *   steam.exe GAME [args...]     GAME may be a Mac path */
 #include <windows.h>
+#include <winternl.h>
+#include <wincrypt.h>
 #include <stdio.h>
+#include "verisign-g5.h"
 #define DIR "C:\\Program Files (x86)\\Steam"
 #define KEY "Software\\Valve\\Steam"
 
@@ -35,6 +38,51 @@ static DWORD WINAPI window(void *unused) {
     (void)unused; RegisterClassA(&wc);
     if (!CreateWindowA("vguiPopupWindow", "Steam", WS_POPUP, 40, 40, 400, 300, NULL, NULL, wc.hInstance, NULL)) return 1;
     while (GetMessageA(&msg, NULL, 0, 0) > 0) DispatchMessageA(&msg);
+    return 0;
+}
+
+/* Some games check that steam_api is really signed by Valve. Windows trusts the root behind the older
+ * signatures and macOS no longer ships it, so genuine files looked forged. Once per prefix; the Mac's
+ * own trust settings aren't touched. */
+static void trust_steam_api(void) {
+    HKEY k; HCERTSTORE s;
+    if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\SystemCertificates\\Root\\Certificates\\"
+                       "4EB6D578499B1CCF5F581EAD56BE3D9B6744A5E5", 0, KEY_READ, &k)) { RegCloseKey(k); return; }
+    s = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_LOCAL_MACHINE, L"Root");
+    BOOL ok = s && CertAddEncodedCertificateToStore(s, X509_ASN_ENCODING, verisign_g5, sizeof verisign_g5,
+                                                    CERT_STORE_ADD_USE_EXISTING, NULL);
+    if (s) CertCloseStore(s, 0);
+    say(ok ? "added the certificate that signed older steam_api files" : "couldn't add a certificate (error %lu)", GetLastError());
+}
+
+/* Games with Steam's startup wrapper announce themselves and wait for Steam to say it is ready. The
+ * wrapper then checks ownership with the real Steam itself; nothing is decided here. The protocol
+ * follows steam_drm_thread in Valve's steam_helper (see THIRD_PARTY_LICENSES.md). */
+static void answer_waiting_games(void) {
+    NTSTATUS (WINAPI *open)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *) = (void *)GetProcAddress(GetModuleHandleA("ntdll"), "NtOpenDirectoryObject");
+    NTSTATUS (WINAPI *query)(HANDLE, void *, ULONG, BOOLEAN, BOOLEAN, ULONG *, ULONG *) = (void *)GetProcAddress(GetModuleHandleA("ntdll"), "NtQueryDirectoryObject");
+    static const WCHAR ack[] = L"STEAM_START_ACK_EVENT"; const size_t n = ARRAYSIZE(ack) - 1;
+    WCHAR path[64]; DWORD session = 1; UNICODE_STRING name; OBJECT_ATTRIBUTES at; HANDLE dir; ULONG at_entry = 0, size;
+    union { struct { UNICODE_STRING name, type; } entry; char room[2048]; } b;
+    ProcessIdToSessionId(GetCurrentProcessId(), &session);
+    _snwprintf(path, ARRAYSIZE(path), L"\\Sessions\\%lu\\BaseNamedObjects", session);
+    RtlInitUnicodeString(&name, path); InitializeObjectAttributes(&at, &name, 0, NULL, NULL);
+    if (!open || !query || open(&dir, 1 /* DIRECTORY_QUERY */, &at)) { say("can't look for waiting games"); return; }
+    for (BOOLEAN first = TRUE; !query(dir, &b, sizeof b, TRUE, first, &at_entry, &size); first = FALSE) {
+        if (b.entry.name.Length < n * sizeof *ack || wcsncmp(b.entry.name.Buffer, ack, n)) continue;
+        HANDLE e = OpenEventW(EVENT_MODIFY_STATE, FALSE, b.entry.name.Buffer);
+        if (e) { SetEvent(e); CloseHandle(e); }
+    }
+    CloseHandle(dir);
+}
+static DWORD WINAPI startup_wrapper(void *unused) {
+    /* "SREAM" is how Steam spells it. */
+    HANDLE consume = CreateSemaphoreA(NULL, 0, 512, "STEAM_DIPC_CONSUME"), produce = CreateSemaphoreA(NULL, 1, 512, "SREAM_DIPC_PRODUCE");
+    (void)unused;
+    while (consume && produce && WaitForSingleObject(consume, INFINITE) == WAIT_OBJECT_0) {
+        say("answering the game's Steam startup check"); /* first, or it mixes with the game's own output */
+        answer_waiting_games(); ReleaseSemaphore(produce, 1, NULL);
+    }
     return 0;
 }
 
@@ -88,6 +136,7 @@ int wmain(int argc, WCHAR **argv) {
      * refuse to start the real game with "already running". */
     if (getenv("ARRACK_SETUP")) *id = 0;
     else {
+        trust_steam_api(); CreateThread(NULL, 0, startup_wrapper, NULL, 0, NULL);
         user = account(); number(HKEY_CURRENT_USER, KEY "\\ActiveProcess", "ActiveUser", user);
         say(user ? "connected to Steam, signed in" : "no signed-in Steam account");
     }
