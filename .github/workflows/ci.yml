@@ -12,7 +12,7 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Environment info
         run: |
@@ -26,11 +26,17 @@ jobs:
           make all
           make app
 
-      - name: Run unit and launcher test suites
-        run: |
-          make test
-          make test-app
-          make test-keys
+      - name: Unit tests
+        if: success() || failure()
+        run: bash tests/ci.sh test
+
+      - name: App tests
+        if: success() || failure()
+        run: bash tests/ci.sh test-app
+
+      - name: Keyboard tests
+        if: success() || failure()
+        run: bash tests/ci.sh test-keys
 
       - name: Verify shell scripts and Python syntax
         run: |
