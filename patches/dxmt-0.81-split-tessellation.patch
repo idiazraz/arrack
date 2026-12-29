@@ -26,7 +26,7 @@ index 9c4b6f3..ac64f2f 100644
  
  #if defined(__LP64__) || defined(_WIN64)
 diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
-index d2ef5d4..330059d 100644
+index d2ef5d4..8406610 100644
 --- a/src/d3d11/d3d11_context_impl.cpp
 +++ b/src/d3d11/d3d11_context_impl.cpp
 @@ -31,6 +31,7 @@
@@ -262,7 +262,23 @@ index d2ef5d4..330059d 100644
      });
    }
  
-@@ -1925,6 +1974,8 @@ public:
+@@ -1611,6 +1660,7 @@ public:
+   STDMETHODCALLTYPE
+   DrawIndexedInstancedIndirect(ID3D11Buffer *pBufferForArgs, UINT AlignedByteOffsetForArgs) override {
+     std::lock_guard<mutex_t> lock(mutex);
++    FrameTrace::log("indirect ");
+ 
+     WMTPrimitiveType Primitive;
+     uint32_t ControlPointCount;
+@@ -1653,6 +1703,7 @@ public:
+   STDMETHODCALLTYPE
+   DrawInstancedIndirect(ID3D11Buffer *pBufferForArgs, UINT AlignedByteOffsetForArgs) override {
+     std::lock_guard<mutex_t> lock(mutex);
++    FrameTrace::log("indirect ");
+ 
+     WMTPrimitiveType Primitive;
+     uint32_t ControlPointCount;
+@@ -1925,6 +1976,8 @@ public:
      } else {
        state_.InputAssembler.InputLayout = nullptr;
      }
@@ -271,7 +287,7 @@ index d2ef5d4..330059d 100644
      InvalidateRenderPipeline();
    }
    void
-@@ -3027,11 +3078,19 @@ public:
+@@ -3027,11 +3080,19 @@ public:
    OMSetDepthStencilState(ID3D11DepthStencilState *pDepthStencilState, UINT StencilRef) override {
      std::lock_guard<mutex_t> lock(mutex);
  
@@ -291,7 +307,7 @@ index d2ef5d4..330059d 100644
      state_.OutputMerger.StencilRef = StencilRef;
      dirty_state.set(DirtyState::DepthStencilState);
    }
-@@ -3305,7 +3364,9 @@ public:
+@@ -3305,7 +3366,9 @@ public:
      bool dirty_cbuffer = ShaderStage.ConstantBuffers.any_dirty_masked(reflection->ConstantBufferSlotMask);
      bool dirty_sampler = ShaderStage.Samplers.any_dirty_masked(reflection->SamplerSlotMask);
      bool dirty_srv = ShaderStage.SRVs.any_dirty_masked(reflection->SRVSlotMaskHi, reflection->SRVSlotMaskLo);
@@ -302,7 +318,7 @@ index d2ef5d4..330059d 100644
      if (!dirty_cbuffer && !dirty_sampler && !dirty_srv && !uav_bound)
        return;
  
-@@ -3464,18 +3525,27 @@ public:
+@@ -3464,18 +3527,27 @@ public:
          bool replaced = false;
          auto &entry = ShaderStage.ConstantBuffers.bind(slot, {pConstantBuffer}, replaced);
          if (!replaced) {
@@ -335,7 +351,7 @@ index d2ef5d4..330059d 100644
            }
            continue;
          }
-@@ -4375,6 +4445,8 @@ public:
+@@ -4375,6 +4447,8 @@ public:
  
    void
    ClearRenderTargetView(D3D11RenderTargetView *pRenderTargetView, const FLOAT ColorRGBA[4]) {
@@ -344,7 +360,7 @@ index d2ef5d4..330059d 100644
      InvalidateCurrentPass();
      auto clear_color = WMTClearColor{ColorRGBA[0], ColorRGBA[1], ColorRGBA[2], ColorRGBA[3]};
      auto &props = pRenderTargetView->description();
-@@ -4389,6 +4461,8 @@ public:
+@@ -4389,6 +4463,8 @@ public:
    ClearDepthStencilView(D3D11DepthStencilView *pDepthStencilView, UINT ClearFlags, FLOAT Depth, UINT8 Stencil) {
      if (ClearFlags == 0)
        return;
@@ -353,7 +369,7 @@ index d2ef5d4..330059d 100644
      InvalidateCurrentPass();
      auto &props = pDepthStencilView->description();
  
-@@ -4677,9 +4751,28 @@ public:
+@@ -4677,9 +4753,28 @@ public:
      Desc.SampleCount = state_.OutputMerger.SampleCount;
    }
  
@@ -382,7 +398,15 @@ index d2ef5d4..330059d 100644
      if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady)
        return DrawCallStatus::Tessellation;
      auto HS = GetManagedShader<PipelineStage::Hull>();
-@@ -4761,6 +4854,7 @@ public:
+@@ -4731,6 +4826,7 @@ public:
+       pso->GetPipeline(&GraphicsPipeline); // may block
+       enc.tess_num_output_control_point_element = GraphicsPipeline.NumControlPointOutputElement;
+       enc.tess_threads_per_patch = GraphicsPipeline.ThreadsPerPatch;
++      enc.currentRenderEncoder()->pipeline_missing = !GraphicsPipeline.PipelineState;
+       if (!GraphicsPipeline.PipelineState)
+         return;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+@@ -4761,6 +4857,7 @@ public:
    template <bool IndexedDraw>
    DrawCallStatus
    FinalizeGeometryRenderPipeline() {
@@ -390,7 +414,23 @@ index d2ef5d4..330059d 100644
      if (cmdbuf_state == CommandBufferState::GeometryRenderPipelineReady)
        return DrawCallStatus::Geometry;
      if (!SwitchToRenderEncoder()) {
-@@ -4854,6 +4948,55 @@ public:
+@@ -4777,6 +4874,7 @@ public:
+       render_encoder->use_geometry = 1;
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+       pso->GetPipeline(&GraphicsPipeline); // may block
++      enc.currentRenderEncoder()->pipeline_missing = !GraphicsPipeline.PipelineState;
+       if (!GraphicsPipeline.PipelineState)
+         return;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+@@ -4833,6 +4931,7 @@ public:
+     EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
+       pso->GetPipeline(&GraphicsPipeline); // may block
++      enc.currentRenderEncoder()->pipeline_missing = !GraphicsPipeline.PipelineState;
+       if (!GraphicsPipeline.PipelineState)
+         return;
+       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
+@@ -4854,6 +4953,55 @@ public:
      return DrawCallStatus::Ordinary;
    }
  
@@ -446,7 +486,7 @@ index d2ef5d4..330059d 100644
    template <bool IndexedDraw>
    DrawCallStatus
    PreDraw() {
-@@ -4948,6 +5091,8 @@ public:
+@@ -4948,6 +5096,8 @@ public:
          cmd.rect_count = scissors.size();
        });
      }
@@ -455,6 +495,14 @@ index d2ef5d4..330059d 100644
      dirty_state.clrAll();
      if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady) {
        UploadShaderStageResourceBinding<PipelineStage::Vertex, PipelineKind::Tessellation>();
+@@ -4993,6 +5143,7 @@ public:
+                ArgumentEncodingContext &enc) {
+       MTL_COMPILED_COMPUTE_PIPELINE ComputePipeline;
+       pso->GetPipeline(&ComputePipeline); // may block
++      enc.currentComputeEncoder()->pipeline_missing = !ComputePipeline.PipelineState;
+       if (!ComputePipeline.PipelineState)
+         return;
+       auto &cmd = enc.encodeComputeCommand<wmtcmd_compute_setpso>();
 diff --git a/src/d3d11/d3d11_loop_guard.hpp b/src/d3d11/d3d11_loop_guard.hpp
 new file mode 100644
 index 0000000..19b248b
@@ -586,6 +634,30 @@ index 0000000..19b248b
 +}
 +
 +} // namespace dxmt
+diff --git a/src/d3d11/d3d11_pipeline.cpp b/src/d3d11/d3d11_pipeline.cpp
+index 8ea32be..b2f21ce 100644
+--- a/src/d3d11/d3d11_pipeline.cpp
++++ b/src/d3d11/d3d11_pipeline.cpp
+@@ -20,8 +20,10 @@ public:
+         RasterizationEnabled(pDesc->RasterizationEnabled),
+         SampleCount(pDesc->SampleCount) {
+     uint32_t unorm_output_reg_mask = 0;
++    uint32_t integer_output_types = 0;
+     for (unsigned i = 0; i < num_rtvs; i++) {
+       rtv_formats[i] = pDesc->ColorAttachmentFormats[i];
++      integer_output_types |= IntegerOutputType(rtv_formats[i], i);
+       unorm_output_reg_mask |= (uint32_t(IsUnorm8RenderTargetFormat(pDesc->ColorAttachmentFormats[i])) << i);
+     }
+ 
+@@ -38,7 +40,7 @@ public:
+       PixelShader = pDesc->PixelShader->get_shader(ShaderVariantPixel{
+           pDesc->SampleMask, pDesc->BlendState->IsDualSourceBlending(),
+           depth_stencil_format == WMTPixelFormatInvalid,
+-          unorm_output_reg_mask});
++          unorm_output_reg_mask, integer_output_types});
+       ps_valid_render_targets = pDesc->PixelShader->reflection().PSValidRenderTargets;
+     } else {
+       PixelShader = nullptr;
 diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
 index ec17d04..1e2d0f9 100644
 --- a/src/d3d11/d3d11_pipeline_cache.cpp
@@ -674,11 +746,46 @@ index ec17d04..1e2d0f9 100644
      {
        std::unique_lock<std::shared_mutex> lock(mutex_shares);
        auto result = shaders_.find(sha1);
+diff --git a/src/d3d11/d3d11_pipeline_gs.cpp b/src/d3d11/d3d11_pipeline_gs.cpp
+index efa605e..09dc340 100644
+--- a/src/d3d11/d3d11_pipeline_gs.cpp
++++ b/src/d3d11/d3d11_pipeline_gs.cpp
+@@ -37,8 +37,10 @@ public:
+     if (pDesc->RasterizationEnabled && !pDesc->PixelShader)
+       num_rtvs = 0;
+     uint32_t unorm_output_reg_mask = 0;
++    uint32_t integer_output_types = 0;
+     for (unsigned i = 0; i < num_rtvs; i++) {
+       rtv_formats[i] = pDesc->ColorAttachmentFormats[i];
++      integer_output_types |= IntegerOutputType(rtv_formats[i], i);
+       unorm_output_reg_mask |= (uint32_t(IsUnorm8RenderTargetFormat(
+                                     pDesc->ColorAttachmentFormats[i]))
+                                 << i);
+@@ -54,7 +56,7 @@ public:
+       PixelShader = pDesc->PixelShader->get_shader(ShaderVariantPixel{
+           pDesc->SampleMask, pDesc->BlendState->IsDualSourceBlending(),
+           depth_stencil_format == WMTPixelFormatInvalid,
+-          unorm_output_reg_mask});
++          unorm_output_reg_mask, integer_output_types});
+       ps_valid_render_targets = pDesc->PixelShader->reflection().PSValidRenderTargets;
+     } else {
+       PixelShader = nullptr;
 diff --git a/src/d3d11/d3d11_pipeline_ts.cpp b/src/d3d11/d3d11_pipeline_ts.cpp
-index 8b7f1f3..1ffce44 100644
+index 8b7f1f3..3a68d04 100644
 --- a/src/d3d11/d3d11_pipeline_ts.cpp
 +++ b/src/d3d11/d3d11_pipeline_ts.cpp
-@@ -54,7 +54,8 @@ public:
+@@ -41,8 +41,10 @@ public:
+     if (pDesc->RasterizationEnabled && !pDesc->PixelShader)
+       num_rtvs = 0;
+     uint32_t unorm_output_reg_mask = 0;
++    uint32_t integer_output_types = 0;
+     for (unsigned i = 0; i < num_rtvs; i++) {
+       rtv_formats[i] = pDesc->ColorAttachmentFormats[i];
++      integer_output_types |= IntegerOutputType(rtv_formats[i], i);
+       unorm_output_reg_mask |= (uint32_t(IsUnorm8RenderTargetFormat(
+                                     pDesc->ColorAttachmentFormats[i]))
+                                 << i);
+@@ -54,7 +56,8 @@ public:
  
      if (!device_->GetMTLDevice().supportsFamily(WMTGPUFamilyApple9)) {
        // indeed this value might be too conservative
@@ -688,6 +795,77 @@ index 8b7f1f3..1ffce44 100644
      }
      auto expected_tess_factor = hull_reflection.Tessellator.MaxFactor;
      if (uint32_t tess_factor_config = Config::getInstance().getOption<int32_t>("d3d11.maxTessFactor", 0u);
+@@ -82,7 +85,7 @@ public:
+       PixelShader = pDesc->PixelShader->get_shader(ShaderVariantPixel{
+           pDesc->SampleMask, pDesc->BlendState->IsDualSourceBlending(),
+           depth_stencil_format == WMTPixelFormatInvalid,
+-          unorm_output_reg_mask});
++          unorm_output_reg_mask, integer_output_types});
+       ps_valid_render_targets = pDesc->PixelShader->reflection().PSValidRenderTargets;
+     } else {
+       PixelShader = nullptr;
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+index e11d16c..791f0d9 100644
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -172,6 +172,8 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+   h.update(variant.unorm_output_reg_mask);
+   h.update(variant.dual_source_blending);
+   h.update(variant.disable_depth_output);
++  if (variant.integer_output_types) // keeps the names of all other cached shaders
++    h.update(variant.integer_output_types);
+   auto variant_digest = h.final();
+   std::string func_name = "ps_" + shader->sha1().string().substr(0, 8) + "_" + variant_digest.string();
+ 
+@@ -183,7 +185,10 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
+     data.dual_source_blending = variant.dual_source_blending;
+     data.disable_depth_output = variant.disable_depth_output;
+     data.unorm_output_reg_mask = variant.unorm_output_reg_mask;
+-    memset(data.pixel_formats, 0, sizeof(data.pixel_formats));
++    for (unsigned i = 0; i < 8; i++) {
++      auto type = (variant.integer_output_types >> (i * 2)) & 3;
++      data.pixel_formats[i] = type == 1 ? WMTPixelFormatR32Uint : type == 2 ? WMTPixelFormatR32Sint : 0;
++    }
+ 
+     sm50_bitcode_t compile_result = nullptr;
+     sm50_error_t sm50_err = nullptr;
+diff --git a/src/d3d11/d3d11_shader.hpp b/src/d3d11/d3d11_shader.hpp
+index fd31bd9..cbfb2b1 100644
+--- a/src/d3d11/d3d11_shader.hpp
++++ b/src/d3d11/d3d11_shader.hpp
+@@ -98,17 +98,31 @@ struct ShaderVariantVertex {
+   }
+ };
+ 
++/**
++Metal refuses a pipeline whose shader writes another type than an integer render target holds. D3D11 draws and stores
++the bits, so the shader has to be compiled for the target's type: 1 unsigned, 2 signed, 0 whatever the shader declares.
++*/
++inline uint32_t
++IntegerOutputType(WMTPixelFormat format, unsigned index) {
++  if (!IsIntegerFormat(format))
++    return 0;
++  return (MTLGetUnsignedIntegerFormat(format) == format ? 1u : 2u) << (index * 2);
++}
++
+ struct ShaderVariantPixel {
+   using this_type = ShaderVariantPixel;
+   uint32_t sample_mask;
+   bool dual_source_blending;
+   bool disable_depth_output;
+   uint32_t unorm_output_reg_mask;
++  /** two bits per render target, see IntegerOutputType */
++  uint32_t integer_output_types;
+   bool operator==(const this_type &rhs) const {
+     return sample_mask == rhs.sample_mask &&
+            dual_source_blending == rhs.dual_source_blending &&
+            disable_depth_output == rhs.disable_depth_output &&
+-           unorm_output_reg_mask == rhs.unorm_output_reg_mask;
++           unorm_output_reg_mask == rhs.unorm_output_reg_mask &&
++           integer_output_types == rhs.integer_output_types;
+   }
+ };
+ 
 diff --git a/src/d3d11/d3d11_swapchain.cpp b/src/d3d11/d3d11_swapchain.cpp
 index e32145f..29ebc10 100644
 --- a/src/d3d11/d3d11_swapchain.cpp
@@ -876,6 +1054,76 @@ index 7b29f1e..01f889a 100644
        data->fence_wait.forEach([&](auto id) { encoder.waitForFence(fence_pool_[id]); });
        struct wmtcmd_compute_setbuffer setcmd;
        setcmd.type = WMTComputeCommandSetBuffer;
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index eabe872..b71a71b 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -183,6 +183,22 @@ struct RenderEncoderStencilAttachmentData {
+   uint8_t clear_stencil;
+ };
+ 
++// Work that runs a shader. When Metal refused the pipeline, it must be left out: with the pipeline of an earlier draw the
++// shader reads this draw's tables as its own and follows numbers as pointers, and with none at all the driver crashes.
++template <typename cmd>
++constexpr bool runs_pipeline =
++    std::is_same_v<cmd, wmtcmd_render_draw> || std::is_same_v<cmd, wmtcmd_render_draw_indexed> ||
++    std::is_same_v<cmd, wmtcmd_render_draw_indirect> || std::is_same_v<cmd, wmtcmd_render_draw_indexed_indirect> ||
++    std::is_same_v<cmd, wmtcmd_render_dxmt_geometry_draw> ||
++    std::is_same_v<cmd, wmtcmd_render_dxmt_geometry_draw_indexed> ||
++    std::is_same_v<cmd, wmtcmd_render_dxmt_geometry_draw_indirect> ||
++    std::is_same_v<cmd, wmtcmd_render_dxmt_geometry_draw_indexed_indirect> ||
++    std::is_same_v<cmd, wmtcmd_render_dxmt_tessellation_mesh_draw> ||
++    std::is_same_v<cmd, wmtcmd_render_dxmt_tessellation_mesh_draw_indexed> ||
++    std::is_same_v<cmd, wmtcmd_render_dxmt_tessellation_mesh_draw_indirect> ||
++    std::is_same_v<cmd, wmtcmd_render_dxmt_tessellation_mesh_draw_indexed_indirect> ||
++    std::is_same_v<cmd, wmtcmd_compute_dispatch> || std::is_same_v<cmd, wmtcmd_compute_dispatch_indirect>;
++
+ struct RenderEncoderData : EncoderData {
+   std::array<RenderEncoderColorAttachmentData, 8> colors;
+   RenderEncoderDepthAttachmentData depth;
+@@ -210,9 +226,11 @@ struct RenderEncoderData : EncoderData {
+   bool use_emulated_so = 0;
+   TileBarrierPSOKey tile_barrier_pso_key = {};
+   WMT::RenderPipelineState last_pso = {};
++  bool pipeline_missing = false;
+ };
+ 
+ struct ComputeEncoderData : EncoderData {
++  bool pipeline_missing = false;
+   wmtcmd_compute_nop cmd_head;
+   wmtcmd_base *cmd_tail;
+   WMT::Buffer allocated_argbuf;
+@@ -602,6 +620,8 @@ public:
+     assert(encoder_current->type == EncoderType::Render);
+     auto encoder = static_cast<RenderEncoderData *>(encoder_current);
+     auto storage = (cmd_struct *)allocate_cpu_heap(sizeof(cmd_struct), 16);
++    if (runs_pipeline<cmd_struct> && encoder->pipeline_missing)
++      return *storage; // filled in by the caller, never encoded
+     encoder->cmd_tail->next.set(storage);
+     encoder->cmd_tail = (wmtcmd_base *)storage;
+     storage->next.set(nullptr);
+@@ -641,6 +661,8 @@ public:
+     assert(encoder_current->type == EncoderType::Compute);
+     auto encoder = static_cast<ComputeEncoderData *>(encoder_current);
+     auto storage = (cmd_struct *)allocate_cpu_heap(sizeof(cmd_struct), 16);
++    if (runs_pipeline<cmd_struct> && encoder->pipeline_missing)
++      return *storage; // filled in by the caller, never encoded
+     encoder->cmd_tail->next.set(storage);
+     encoder->cmd_tail = (wmtcmd_base *)storage;
+     storage->next.set(nullptr);
+@@ -709,6 +731,12 @@ public:
+     return encoder_current->id;
+   }
+ 
++  constexpr ComputeEncoderData *
++  currentComputeEncoder() {
++    assert(encoder_current && encoder_current->type == EncoderType::Compute);
++    return static_cast<ComputeEncoderData *>(encoder_current);
++  }
++
+   constexpr RenderEncoderData *
+   currentRenderEncoder() {
+     assert(encoder_current && encoder_current->type == EncoderType::Render);
 diff --git a/src/dxmt/dxmt_resource_initializer.cpp b/src/dxmt/dxmt_resource_initializer.cpp
 index b961a6a..05dc7fb 100644
 --- a/src/dxmt/dxmt_resource_initializer.cpp

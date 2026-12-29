@@ -8,7 +8,7 @@ t=$(mktemp -d "$PWD/build/dx11.XXXXXX")
 cp -cR "$engine/template" "$t/pfx"
 export WINEPREFIX="$t/pfx" WINEDEBUG=-all DXMT_LOG_PATH=none
 export WINEDLLOVERRIDES='winemenubuilder.exe=d;mscoree,mshtml='
-for test in ${*:-cbuffer clear rebind uploads loops tess}; do
+for test in ${*:-cbuffer clear rebind uploads loops outputs refused tess}; do
     log="$t/$test.log"
     limit=45; [ "$test" = tess ] && limit=90
     DYLD_INSERT_LIBRARIES="$PWD/build/winbridge.dylib" "$engine/bin/wine" "build/$test.exe" >"$log" 2>&1 &

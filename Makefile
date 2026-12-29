@@ -104,7 +104,7 @@ test: build/audio-policy
 
 build/displays.exe: tests/displays.c | build
 	$(MINGW) -O2 -Wall $< -o $@
-DX11_CHECKS := build/clear.exe build/cbuffer.exe build/rebind.exe build/uploads.exe build/loops.exe build/tess.exe
+DX11_CHECKS := build/clear.exe build/cbuffer.exe build/rebind.exe build/uploads.exe build/loops.exe build/outputs.exe build/refused.exe build/tess.exe
 $(filter-out build/tess.exe,$(DX11_CHECKS)): build/%.exe: tests/%.c | build
 	$(MINGW) -O2 -Wall $< -o $@ -ld3d11 -ld3dcompiler_47 -luuid
 .PHONY: test-dx11

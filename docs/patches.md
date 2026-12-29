@@ -21,6 +21,8 @@ The DXMT patch has grown past its name:
 - turning depth or stencil on without a pixel shader works; before, those shadow and mask draws were lost
 - empty vertex buffer slots, and offsets past a buffer's end, read as zeros (a safety measure, no game is known to need it)
 - `ClearView` stays inside the target; plain `SetConstantBuffers` resets an earlier offset
+- a pixel shader that writes decimals into a whole-number target works; Metal refused it and the draw was lost or wrong
+- a draw that Metal refuses is left out; before, it ran with the previous draw's shader
 - unbound UAV slots are passed on, and runaway shader loops are limited and logged
 - debugging aids: a frame recorder (`DXMT_TRACE_PATH`) and names for render passes (`DXMT_LABEL_PASSES=1`)
 
