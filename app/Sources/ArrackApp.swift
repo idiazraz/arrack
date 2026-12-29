@@ -93,6 +93,8 @@ struct ArrackLauncherApp: App {
                 && GameActivity.read(log: "game finished, exit code 5", freshFrames: false, recentStart: false) == .failed
                 && GameActivity.read(log: "Unhandled page fault", freshFrames: false, recentStart: false) == .crashed
                 && GameLog.samples("bad\n1 nan 5 0\n2 60.4 17.8 1\n").map(\.fps) == [60.4]
+                && GameSettings(fpsCap: " 10 ").validCap && GameSettings().validCap
+                && !GameSettings(fpsCap: "9").validCap && !GameSettings(fpsCap: "30.5").validCap
                 && LibraryFilter.playable.includes(.playableWithIssues)
                 && !LibraryFilter.playable.includes(.menuOnly)
                 && !LibraryFilter.tested.includes(.untested)

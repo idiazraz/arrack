@@ -7,10 +7,7 @@ struct GameSettingsSheet: View {
     @State private var settings = GameSettings()
     @State private var advanced = false
 
-    private var validCap: Bool {
-        let cap = settings.fpsCap.trimmingCharacters(in: .whitespaces)
-        return cap.isEmpty || (Int(cap) ?? 0) >= 10
-    }
+    @State private var saveError: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -18,12 +15,10 @@ struct GameSettingsSheet: View {
             Text("Saved changes take effect the next time you play.").foregroundStyle(ArrackTheme.textSecondary)
             Form {
                 Section("Performance") {
-                    LabeledContent("Frame rate limit") {
-                        TextField("No limit", text: $settings.fpsCap).frame(width: 85)
-                            .accessibilityLabel("Frame rate limit in frames per second")
-                        Text("FPS")
-                    }
-                    if !validCap { Text("Enter a whole number of at least 10 or leave it blank.").foregroundStyle(CompatStatus.blocked.color) }
+                    TextField("Frame rate limit (FPS)", text: $settings.fpsCap, prompt: Text("No limit"))
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityLabel("Frame rate limit in frames per second")
+                    if !settings.validCap { Text("Enter a whole number of at least 10 or leave it blank.").foregroundStyle(CompatStatus.blocked.color) }
                     Toggle("Show Apple’s frame rate and timing overlay", isOn: $settings.showMetalHUD)
                 }
                 Picker("Microphone", selection: $settings.micPolicy) {
@@ -33,9 +28,11 @@ struct GameSettingsSheet: View {
                     Section(game.profileExperimental ? "Experimental settings" : "Built-in settings") {
                         Text(summary.replacingOccurrences(of: " (WINEMSYNC=0)", with: ""))
                         Button("Apply profile now") {
-                            if let applied = store.applyProfile(for: game, includeExperimental: true) {
-                                settings = applied
-                            }
+                            do {
+                                if let applied = try store.applyProfile(for: game, includeExperimental: true) {
+                                    settings = applied
+                                }
+                            } catch { saveError = error.localizedDescription }
                         }.help("Save the profile over the current settings for this game")
                     }
                 }
@@ -55,17 +52,22 @@ struct GameSettingsSheet: View {
                 }
             }.formStyle(.grouped).scrollContentBackground(.hidden)
             HStack {
-                Button("Reset to defaults") { settings = GameSettings() }
+                Button("Reset to defaults") { settings = GameSettings(extraLines: settings.extraLines) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Save") {
-                    store.saveSettings(settings, for: game)
-                    dismiss()
-                }.keyboardShortcut(.defaultAction).disabled(!validCap)
+                    do {
+                        try store.saveSettings(settings, for: game)
+                        dismiss()
+                    } catch { saveError = error.localizedDescription }
+                }.keyboardShortcut(.defaultAction).disabled(!settings.validCap)
             }
         }
         .padding(22).frame(width: 570, height: 550)
         .background(ArrackTheme.obsidianBg)
+        .alert("Couldn’t save game settings", isPresented: Binding(
+            get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+        )) { Button("OK", role: .cancel) {} } message: { Text(saveError ?? "") }
         .onAppear { settings = store.loadSettings(for: game) }
     }
 }

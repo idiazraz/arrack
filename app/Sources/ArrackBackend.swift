@@ -401,19 +401,23 @@ final class ArrackStore: ObservableObject {
         GameSettings.load(from: game.settingsPath, arrackRoot: arrackRoot)
     }
 
-    func saveSettings(_ settings: GameSettings, for game: GameItem) {
+    func saveSettings(_ settings: GameSettings, for game: GameItem) throws {
         let fm = FileManager.default
-        try? fm.createDirectory(atPath: game.compatDir, withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: game.compatDir, withIntermediateDirectories: true)
         let text = settings.serialize(arrackRoot: arrackRoot)
         if text.isEmpty {
-            try? fm.removeItem(atPath: game.settingsPath)
+            var directory: ObjCBool = false
+            if fm.fileExists(atPath: game.settingsPath, isDirectory: &directory) {
+                guard !directory.boolValue else { throw CocoaError(.fileWriteInvalidFileName) }
+                try fm.removeItem(atPath: game.settingsPath)
+            }
         } else {
-            try? text.write(toFile: game.settingsPath, atomically: true, encoding: .utf8)
+            try text.write(toFile: game.settingsPath, atomically: true, encoding: .utf8)
         }
         statusBanner = "Saved settings for \(game.name)."
     }
 
-    func applyProfile(for game: GameItem, includeExperimental: Bool = false) -> GameSettings? {
+    func applyProfile(for game: GameItem, includeExperimental: Bool = false) throws -> GameSettings? {
         guard let appid = game.appid, let prof = profilesMap[String(appid)] else { return nil }
         if (prof.experimental ?? false) && !includeExperimental { return nil }
         var s = loadSettings(for: game)
@@ -428,7 +432,7 @@ final class ArrackStore: ObservableObject {
             if env["ARRACK_HUD"] == "1" { s.showMetalHUD = true }
             if let cap = env["ARRACK_FPS_CAP"] { s.fpsCap = cap }
         }
-        saveSettings(s, for: game)
+        try saveSettings(s, for: game)
         statusBanner = "Applied compatibility profile for \(game.name)."
         return s
     }

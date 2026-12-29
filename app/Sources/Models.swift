@@ -198,6 +198,11 @@ struct GameSettings: Equatable {
     var disableProfile: Bool = false
     var extraLines: [String] = []
 
+    var validCap: Bool {
+        let cap = fpsCap.trimmingCharacters(in: .whitespaces)
+        return cap.isEmpty || (Int(cap) ?? 0) >= 10
+    }
+
     static func load(from path: String, arrackRoot: String) -> GameSettings {
         var s = GameSettings()
         guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else { return s }
