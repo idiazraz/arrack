@@ -128,8 +128,9 @@ extension ArrackStore {
 
 struct SteamButton: View {
     @ObservedObject var store: ArrackStore
+    var forceRestart = false
     @State private var confirm = false
-    private var restart: Bool { store.steamRunning && !store.steamHasArrack }
+    private var restart: Bool { forceRestart || (store.steamRunning && !store.steamHasArrack) }
 
     var body: some View {
         Button {

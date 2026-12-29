@@ -210,7 +210,7 @@ final class ArrackStore: ObservableObject {
                 }
             }
         } else {
-            checks.append(SetupCheckItem(title: "Hardware Check", ok: false, detail: "build/doctor not built yet (click Repair Build)"))
+            checks.append(SetupCheckItem(title: "Hardware Check", ok: false, detail: "Choose Repair Arrack to install the Mac checks."))
         }
 
         // 2. Core binaries
@@ -283,7 +283,7 @@ final class ArrackStore: ObservableObject {
         if let link = link { args.append(link) }
         let res = await ShellRunner.run("\(arrackRoot)/bin/arrack-steam", args: args)
         if res.status == 3 {
-            statusBanner = "Steam is already open without Arrack. Use 'Restart Steam with Arrack' after closing running games."
+            statusBanner = "Steam is already open without Arrack. Close your games, then choose Restart Steam."
         } else if res.status != 0 {
             statusBanner = "Steam launch error: \(res.output)"
         } else {
@@ -310,7 +310,7 @@ final class ArrackStore: ObservableObject {
     func stopGame(_ game: GameItem) {
         let prefix = game.prefixPath
         guard !prefix.isEmpty else {
-            statusBanner = "No Wine prefix found for \(game.name)."
+            statusBanner = "No Windows folder found for \(game.name)."
             return
         }
         DistributedNotificationCenter.default().postNotificationName(
@@ -394,7 +394,7 @@ final class ArrackStore: ObservableObject {
         entries.removeAll { "standalone-\($0.id)" == game.id }
         saveStandaloneEntries(entries, supportDir: arrackSupportDir)
         self.standaloneGames = loadStandaloneGames(supportDir: arrackSupportDir)
-        statusBanner = "Removed \(game.name) from the list (game files and prefix kept)."
+        statusBanner = "Removed \(game.name) from the list (game files and saves kept)."
     }
 
     func loadSettings(for game: GameItem) -> GameSettings {
@@ -443,7 +443,7 @@ final class ArrackStore: ObservableObject {
         let usersDir = (game.prefixPath as NSString).appendingPathComponent("drive_c/users")
         let fm = FileManager.default
         guard fm.fileExists(atPath: usersDir) else {
-            statusBanner = "No Wine user folder exists yet for \(game.name)."
+            statusBanner = "No Windows user folder exists yet for \(game.name)."
             return
         }
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -460,17 +460,17 @@ final class ArrackStore: ObservableObject {
     func archiveAndResetPrefix(for game: GameItem) async {
         let fm = FileManager.default
         guard fm.fileExists(atPath: game.prefixPath) else {
-            statusBanner = "No prefix found for \(game.name)."
+            statusBanner = "No Windows folder found for \(game.name)."
             return
         }
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let backupPath = (game.compatDir as NSString).appendingPathComponent("pfx.backup-\(stamp)")
         do {
             try fm.moveItem(atPath: game.prefixPath, toPath: backupPath)
-            statusBanner = "Moved old prefix to \(URL(fileURLWithPath: backupPath).lastPathComponent). Next launch will build a fresh prefix safely."
+            statusBanner = "Moved the Windows folder to \(URL(fileURLWithPath: backupPath).lastPathComponent). Next launch will build a new folder."
             await refreshAll()
         } catch {
-            statusBanner = "Could not archive prefix: \(error.localizedDescription)"
+            statusBanner = "Could not archive the Windows folder: \(error.localizedDescription)"
         }
     }
 
@@ -483,7 +483,9 @@ final class ArrackStore: ObservableObject {
             args += ["--name", g.name, "--log", g.logPath, "--fps-log", g.fpsLogPath, "--settings", g.settingsPath]
         }
         let res = await ShellRunner.run("\(arrackRoot)/bin/arrack-report", args: args)
-        self.reportText = res.output
+        if !Task.isCancelled {
+            reportText = res.output.isEmpty ? "No report available. Try again after checking setup." : res.output
+        }
     }
 
     func runGpuCheck() async {
@@ -501,10 +503,11 @@ final class ArrackStore: ObservableObject {
         wizardLog += res.output.isEmpty ? "(completed with status \(res.status))" : res.output
         if res.status == 0 {
             let myID = Bundle.main.bundleIdentifier ?? "local.arrack.steam"
-            _ = URLHandlerBridge.setDefaultHandler(bundleID: myID)
-            statusBanner = "Core libraries rebuilt and steam:// links registered."
+            let result = URLHandlerBridge.setDefaultHandler(bundleID: myID)
+            statusBanner = result == 0 ? "Arrack repaired. Steam shortcuts now open with Arrack."
+                : "Arrack repaired. Couldn’t update Steam shortcuts. Try Use Arrack again."
         } else {
-            statusBanner = "Repair build failed: \(res.output)"
+            statusBanner = "Repair failed. Open Build details and check the last error before trying again."
         }
         await refreshSetupStatus()
     }
@@ -515,16 +518,21 @@ final class ArrackStore: ObservableObject {
         wizardLog = "Running bin/build-engine (this may take a few minutes)...\n"
         let res = await ShellRunner.run("\(arrackRoot)/bin/build-engine", cwd: arrackRoot)
         wizardLog += res.output.isEmpty ? "(completed with status \(res.status))" : res.output
-        statusBanner = res.status == 0 ? "Wine and DXMT engine built cleanly." : "Engine build failed (see wizard output)."
+        statusBanner = res.status == 0 ? "Game engine installed." : "Couldn’t build the game engine. Open Build details to check the last error."
         await refreshSetupStatus()
     }
 
     func markSetupComplete() {
         let payload = "{\"completedAt\":\"" + ISO8601DateFormatter().string(from: Date()) + "\",\"version\":\"0.3.0-alpha\"}\n"
-        try? payload.write(toFile: setupMarkerPath, atomically: true, encoding: .utf8)
+        do {
+            try payload.write(toFile: setupMarkerPath, atomically: true, encoding: .utf8)
+        } catch {
+            statusBanner = "Couldn’t save setup. \(error.localizedDescription)"
+            return
+        }
         hasCompletedSetup = true
         showSetupWizard = false
-        statusBanner = "Arrack setup complete. Pick any game and hit Play."
+        statusBanner = "Setup saved. Check compatibility in your library."
     }
 
     func resetSetupMarker() {
@@ -550,7 +558,7 @@ final class ArrackStore: ObservableObject {
         _ = URLHandlerBridge.setDefaultHandler(bundleID: URLHandlerBridge.steamBundleID)
         let res = await ShellRunner.run("\(arrackRoot)/bin/install-app", args: ["--remove"])
         statusBanner = res.status == 0
-            ? "Arrack.app removed and Steam links restored. All Steam games, prefixes, and saves were preserved."
+            ? "Arrack.app removed and Steam links restored. All Steam games, Windows folders and saves were preserved."
             : "Uninstall returned: \(res.output)"
         await refreshSetupStatus()
     }
