@@ -9,16 +9,62 @@ if [ "${1:-}" = --remove ]; then
     echo "removed, Steam opens normally again"; exit 0
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-clang -arch x86_64 -mmacosx-version-min=15.0 -O2 -Wall -fobjc-arc -framework Cocoa -o "$exe" "$root/app/main.m"
-# The icon comes from the Steam already on this Mac.
-cp "/Applications/Steam.app/Contents/Resources/Steam.icns" "$app/Contents/Resources/Steam.icns" 2>/dev/null || true
+swiftc -target x86_64-apple-macosx15.0 -O -parse-as-library \
+    -framework Cocoa -framework SwiftUI -framework UniformTypeIdentifiers -framework CoreServices \
+    -o "$exe" "$root"/app/Sources/*.swift
+
+icon_file="Steam.icns"
+if [ -f "$root/app/Resources/hero.png" ]; then
+    cp "$root/app/Resources/hero.png" "$app/Contents/Resources/hero.png"
+    # Build a native square Arrack icon from the obsidian/amber hero artwork.
+    iconset=$(mktemp -d)/Arrack.iconset
+    mkdir -p "$iconset"
+    sq="$iconset/base.png"
+    python3 - "$root/app/Resources/hero.png" "$sq" <<'PY' || true
+import subprocess, sys
+src, dst = sys.argv[1], sys.argv[2]
+# Crop the right amber-flow half into a square using sips dimensions
+out = subprocess.check_output(["sips", "-g", "pixelWidth", "-g", "pixelHeight", src], text=True)
+w = h = 0
+for line in out.splitlines():
+    if "pixelWidth:" in line: w = int(line.split(":")[1].strip())
+    if "pixelHeight:" in line: h = int(line.split(":")[1].strip())
+side = min(w, h) if w and h else 512
+subprocess.run(["sips", "-c", str(side), str(side), "--cropOffset", "0", str(max(0, w - side)), src, "--out", dst], check=True, stdout=subprocess.DEVNULL)
+PY
+    if [ -f "$sq" ]; then
+        for sz in 16 32 128 256 512; do
+            sips -z $sz $sz "$sq" --out "$iconset/icon_${sz}x${sz}.png" >/dev/null 2>&1 || true
+            sz2=$((sz * 2))
+            sips -z $sz2 $sz2 "$sq" --out "$iconset/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1 || true
+        done
+        rm -f "$sq"
+        if iconutil -c icns "$iconset" -o "$app/Contents/Resources/Arrack.icns" 2>/dev/null; then
+            icon_file="Arrack.icns"
+        fi
+    fi
+    rm -rf "$(dirname "$iconset")"
+fi
+if [ "$icon_file" = "Steam.icns" ]; then
+    cp "/Applications/Steam.app/Contents/Resources/Steam.icns" "$app/Contents/Resources/Steam.icns" 2>/dev/null || true
+fi
+
 p="$app/Contents/Info.plist"; rm -f "$p"; plutil -create xml1 "$p"
 set_() { plutil -insert "$1" "-$2" "$3" "$p"; }
-set_ CFBundleIdentifier string local.arrack.steam; set_ CFBundleName string "Arrack"; set_ CFBundleExecutable string opener
-set_ CFBundlePackageType string APPL; set_ CFBundleIconFile string Steam.icns; set_ CFBundleShortVersionString string 0.1; set_ CFBundleVersion string 1
-set_ LSUIElement bool true; set_ NSHighResolutionCapable bool true; set_ ArrackRoot string "$root"
+set_ CFBundleIdentifier string local.arrack.steam
+set_ CFBundleName string "Arrack"
+set_ CFBundleDisplayName string "Arrack"
+set_ CFBundleExecutable string opener
+set_ CFBundlePackageType string APPL
+set_ CFBundleIconFile string "$icon_file"
+set_ CFBundleShortVersionString string 0.3.0-alpha
+set_ CFBundleVersion string 3
+set_ LSUIElement bool false
+set_ NSHighResolutionCapable bool true
+set_ ArrackRoot string "$root"
 # macOS may count Steam and its games as part of this app when they ask for these.
-set_ NSMicrophoneUsageDescription string "Voice chat in Steam and games."; set_ NSCameraUsageDescription string "Camera use in Steam and games."
+set_ NSMicrophoneUsageDescription string "Voice chat in Steam and games."
+set_ NSCameraUsageDescription string "Camera use in Steam and games."
 set_ CFBundleURLTypes json '[{"CFBundleURLName":"Steam link","CFBundleURLSchemes":["steam","steamlink"]}]'
 codesign -s - -f "$app" 2>/dev/null; codesign -v "$app"
 "$ls" -f "$app"; "$exe" --make-default; echo "installed $app"

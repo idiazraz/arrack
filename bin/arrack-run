@@ -4,12 +4,13 @@
 set -euo pipefail
 
 root=${ARRACK_HOME:-$HOME/Library/Application Support/Arrack}
-hud=0 debug=0 appid=
+hud=${ARRACK_HUD:-0} debug=0 standalone=0 appid=
 die() { echo "arrack: $*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --appid) [ $# -ge 2 ] || die "--appid needs a value"; appid=$2; shift 2 ;;
+        --standalone) standalone=1; shift ;;
         hud=*) hud=${1#*=}; shift ;;
         debug=*) debug=${1#*=}; shift ;;
         *) break ;;
@@ -17,7 +18,11 @@ while [ $# -gt 0 ]; do
 done
 [ $# -ge 1 ] || die "no game given"
 exe=$1; shift
-case "$appid" in ''|*[!0-9]*) die "bad or missing appid '$appid'" ;; esac
+if [ "$standalone" = 1 ]; then
+    appid=${appid:-0}
+else
+    case "$appid" in ''|*[!0-9]*) die "bad or missing appid '$appid'" ;; esac
+fi
 [ -f "$exe" ] || die "game not found: $exe"
 repo=$(cd "$(dirname "$0")/.." && pwd)
 if [ -n "${ARRACK_ENGINE:-}" ]; then
@@ -35,10 +40,16 @@ wine=$engine/bin/wine
 echo "arrack: engine=$engine" >&2
 
 # One prefix per game, like Proton's compatdata.
-export WINEPREFIX="${ARRACK_PREFIX:-$root/compatdata/$appid/pfx}"
+if [ "$standalone" = 1 ]; then
+    export WINEPREFIX="${ARRACK_PREFIX:-$root/compatdata/standalone/pfx}"
+else
+    export WINEPREFIX="${ARRACK_PREFIX:-$root/compatdata/$appid/pfx}"
+fi
 mkdir -p "$WINEPREFIX"
 export WINEDLLOVERRIDES="winemenubuilder.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
-export SteamAppId="$appid" SteamGameId="$appid"
+if [ "$standalone" != 1 ]; then
+    export SteamAppId="$appid" SteamGameId="$appid"
+fi
 # Install scripts run before the game and must not look like it to Steam.
 [ -z "${ARRACK_SETUP:-}" ] || unset SteamAppId SteamGameId SteamOverlayGameId
 if [ "$debug" = 1 ]; then export WINEDEBUG=+loaddll,+seh; else export WINEDEBUG=${WINEDEBUG:--all}; fi
@@ -208,4 +219,7 @@ for f in steam.exe steamclient.dll steamclient64.dll; do put "$engine/lib/winste
 # Set last: macOS strips DYLD_* from anything started through a system tool.
 cd "${ARRACK_CWD:-$(dirname "$exe")}"
 export DYLD_INSERT_LIBRARIES="$bridge${DYLD_INSERT_LIBRARIES:+:$DYLD_INSERT_LIBRARIES}"
+if [ "$standalone" = 1 ]; then
+    exec "$wine" "$exe" "$@"
+fi
 exec "$wine" 'C:\Program Files (x86)\Steam\steam.exe' "$exe" "$@"

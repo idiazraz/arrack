@@ -13,9 +13,16 @@ if [ "$verb" = waitforexitandrun ]; then exec > "$STEAM_COMPAT_DATA_PATH/arrack.
     # Debugging aid: make a folder called "shaders" next to the prefix to save the game's shaders in it.
     if [ -d "$STEAM_COMPAT_DATA_PATH/shaders" ]; then d="Z:$STEAM_COMPAT_DATA_PATH/shaders"; export DXMT_SHADER_DUMP_PATH="${d//\//\\}"; fi
 fi
+# Verified compatibility profile defaults (user settings below override these; set ARRACK_NO_PROFILE=1 to skip).
+appid_cur="${SteamAppId:-${STEAM_COMPAT_APP_ID:-0}}"
+if [ "${ARRACK_NO_PROFILE:-0}" != 1 ] && [ -x "$root/bin/arrack-profile" ] && [ "$appid_cur" != 0 ]; then
+    while IFS= read -r l || [ -n "$l" ]; do
+        case "$l" in ARRACK_[A-Z]*=*|DXMT_[A-Z]*=*|WINEMSYNC=*|MTL_HUD_ENABLED=*) export "$l" ;; esac
+    done < <("$root/bin/arrack-profile" "$appid_cur" 2>/dev/null || true)
+fi
 # Settings for one game: NAME=value lines in a file called "settings" next to its prefix.
 if [ -f "$STEAM_COMPAT_DATA_PATH/settings" ]; then
-    while IFS= read -r l || [ -n "$l" ]; do case "$l" in ARRACK_[A-Z]*=*|DXMT_[A-Z]*=*|WINEMSYNC=*) export "$l" ;; esac; done < "$STEAM_COMPAT_DATA_PATH/settings"
+    while IFS= read -r l || [ -n "$l" ]; do case "$l" in ARRACK_[A-Z]*=*|DXMT_[A-Z]*=*|WINEMSYNC=*|MTL_HUD_ENABLED=*) export "$l" ;; esac; done < "$STEAM_COMPAT_DATA_PATH/settings"
 fi
 # Before a game's first start, Steam asks for its install script to be run with a Windows program
 # that Steam for Mac doesn't include. Ours does the job.

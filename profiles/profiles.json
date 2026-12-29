@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "profiles": {
+    "307780": {
+      "name": "Mortal Kombat X",
+      "summary": "Disables fast sync (WINEMSYNC=0) to prevent multi-second menu freezes on AMD RX 6800 XT.",
+      "verified": true,
+      "experimental": false,
+      "env": {
+        "WINEMSYNC": "0"
+      }
+    },
+    "974630": {
+      "name": "Shadow of the Tomb Raider Trial",
+      "summary": "Uses the experimental DirectX 12 engine when installed.",
+      "verified": false,
+      "experimental": true,
+      "engine": "dx12",
+      "env": {}
+    },
+    "292030": {
+      "name": "The Witcher 3: Wild Hunt",
+      "summary": "Remastered edition requires DirectX 12; experimental DX12 engine only (gameplay unverified).",
+      "verified": false,
+      "experimental": true,
+      "engine": "dx12",
+      "env": {}
+    }
+  }
+}

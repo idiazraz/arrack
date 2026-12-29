@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Generate a privacy-redacted Arrack diagnostic and crash report."""
+import argparse
+import getpass
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+
+def run_cmd(cmd, timeout=8):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout + ("\n" + p.stderr if p.stderr else "")).strip()
+    except Exception as e:
+        return 1, f"(unavailable: {e})"
+
+
+def redact_text(text: str, home: str = None, user: str = None) -> str:
+    if not text:
+        return ""
+    home = home or os.path.expanduser("~")
+    user = user or getpass.getuser()
+    out = text
+    if home and len(home) > 1:
+        out = out.replace(home, "/Users/<user>")
+    # Any /Users/<name> path
+    out = re.sub(r"/Users/[A-Za-z0-9._-]+", "/Users/<user>", out)
+    # Windows Wine user paths C:\users\<name> or users/<name>
+    if user and len(user) >= 3 and user not in ("root", "admin", "steamuser", "Public"):
+        out = re.sub(rf"\b{re.escape(user)}\b", "<user>", out)
+    # Steam64 IDs
+    out = re.sub(r"\b7656119[0-9]{10}\b", "<steamid64>", out)
+    # Steam userdata/<accountid>
+    out = re.sub(r"(userdata[/\\])[0-9]{4,12}\b", r"\1<account>", out)
+    # Email addresses
+    out = re.sub(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", "<email>", out)
+    # IPv4 addresses (preserve loopback / zero)
+    def repl_ip(m):
+        ip = m.group(0)
+        if ip in ("127.0.0.1", "0.0.0.0"):
+            return ip
+        return "<ip>"
+    out = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", repl_ip, out)
+    # Account/Persona names in VDF/log lines
+    out = re.sub(r'("(?:AccountName|PersonaName)"\s+")[^"]+(")', r'\1<redacted>\2', out)
+    out = re.sub(r"(\b(?:account|username|login)=)[^\s,;]+", r"\1<redacted>", out, flags=re.IGNORECASE)
+    return out
+
+
+DIAGNOSTIC_RULES = [
+    (
+        re.compile(r"Failed to load SteamAPI|denuvo|steam_api64\.dll", re.IGNORECASE),
+        "SteamAPI / DRM startup failure",
+        "The game failed to initialize SteamAPI (often seen with Denuvo-protected builds). Arrack cannot bypass DRM; check docs/compatibility.md for known status.",
+    ),
+    (
+        re.compile(r"arrack: GPU error|MTLCommandBuffer|GPU restart|IOAccelerator", re.IGNORECASE),
+        "Metal / GPU command error or reset",
+        "A graphics pass failed or triggered a GPU reset. Enable GPU Error Logging (ARRACK_GPU_LOG=1) and cap frame rate (ARRACK_FPS_CAP=60) before retrying.",
+    ),
+    (
+        re.compile(r"RememberIPAddressForLobby", re.IGNORECASE),
+        "Source engine lobby/map load exit",
+        "Known Source engine map-load exit after RememberIPAddressForLobby (seen in Portal 2). Tracked for a future bridge/Wine fix.",
+    ),
+    (
+        re.compile(r"d3d12|DirectX 12|DX12", re.IGNORECASE),
+        "DirectX 12 requirement detected",
+        "This title appears to require DirectX 12. Switch the game's engine to engine/dx12 in Per-Game Settings (experimental) or select a DX11 launch option if available.",
+    ),
+    (
+        re.compile(r"CoreAudio|microphone|audio input blocked|avcapture", re.IGNORECASE),
+        "Audio / microphone initialization note",
+        "Arrack's microphone guard intercepted audio input setup to prevent a hang. Grant macOS Microphone permission to Arrack if you need in-game voice chat, or keep ARRACK_DISABLE_MIC=1.",
+    ),
+    (
+        re.compile(r"EasyAntiCheat|BattlEye|vanguard|Ricochet|EAC", re.IGNORECASE),
+        "Anti-cheat detected",
+        "This game ships with kernel or user-mode anti-cheat software. Online play may be blocked; Arrack never attempts to bypass anti-cheat.",
+    ),
+    (
+        re.compile(r"WINEMSYNC|msync", re.IGNORECASE),
+        "Fast sync (msync) activity",
+        "If menus stall or freeze for several seconds, try turning off Fast Sync (WINEMSYNC=0) in Per-Game Settings.",
+    ),
+]
+
+
+def diagnose_log(log_text: str):
+    findings = []
+    seen = set()
+    for rx, title, advice in DIAGNOSTIC_RULES:
+        if rx.search(log_text) and title not in seen:
+            seen.add(title)
+            findings.append({"title": title, "advice": advice})
+    return findings
+
+
+def summarize_fps(path: str):
+    if not path or not os.path.isfile(path):
+        return None
+    fps_vals = []
+    worst_ms = 0.0
+    sound_gaps = 0
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                parts = line.strip().split()
+                if len(parts) >= 4:
+                    try:
+                        fps = float(parts[1])
+                        slow = float(parts[2])
+                        gaps = int(parts[3])
+                        if fps > 0:
+                            fps_vals.append(fps)
+                        if slow > worst_ms:
+                            worst_ms = slow
+                        if gaps > sound_gaps:
+                            sound_gaps = gaps
+                    except ValueError:
+                        continue
+    except OSError:
+        return None
+    if not fps_vals:
+        return {"samples": 0, "sound_gaps": sound_gaps}
+    return {
+        "samples": len(fps_vals),
+        "avg_fps": round(sum(fps_vals) / len(fps_vals), 1),
+        "min_fps": round(min(fps_vals), 1),
+        "max_fps": round(max(fps_vals), 1),
+        "worst_frame_ms": round(worst_ms, 1),
+        "sound_gaps": sound_gaps,
+    }
+
+
+def read_tail(path: str, max_lines: int = 80) -> str:
+    if not path or not os.path.isfile(path):
+        return ""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+        return "".join(lines[-max_lines:]).strip()
+    except OSError:
+        return ""
+
+
+def find_compat_dir(appid: str) -> str:
+    steam_root = os.path.expanduser("~/Library/Application Support/Steam")
+    candidates = [os.path.join(steam_root, "steamapps", "compatdata", appid)]
+    vdf = os.path.join(steam_root, "steamapps", "libraryfolders.vdf")
+    if os.path.isfile(vdf):
+        try:
+            with open(vdf, "r", encoding="utf-8", errors="replace") as f:
+                for m in re.finditer(r'"path"\s+"([^"]+)"', f.read()):
+                    p = os.path.join(m.group(1), "steamapps", "compatdata", appid)
+                    if p not in candidates:
+                        candidates.append(p)
+        except OSError:
+            pass
+    for c in candidates:
+        if os.path.isdir(c):
+            return c
+    return candidates[0]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Generate a privacy-redacted Arrack diagnostic report.")
+    ap.add_argument("--appid", help="Steam App ID (optional)")
+    ap.add_argument("--name", help="Game name (optional)")
+    ap.add_argument("--log", help="Explicit arrack.log path (optional)")
+    ap.add_argument("--fps-log", help="Explicit arrack-fps.log path (optional)")
+    ap.add_argument("--settings", help="Explicit settings file path (optional)")
+    ap.add_argument("--redact-stdin", action="store_true", help="Redact stdin and print to stdout")
+    ap.add_argument("--json", action="store_true", help="Emit JSON report")
+    ap.add_argument("--output", help="Write report to file instead of stdout")
+    args = ap.parse_args()
+
+    if args.redact_stdin:
+        sys.stdout.write(redact_text(sys.stdin.read()))
+        return 0
+
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _, commit = run_cmd(["git", "-C", repo, "rev-parse", "--short", "HEAD"])
+    _, branch = run_cmd(["git", "-C", repo, "rev-parse", "--abbrev-ref", "HEAD"])
+    doctor_bin = os.path.join(repo, "build", "doctor")
+    doctor_rc, doctor_out = run_cmd([doctor_bin]) if os.path.isfile(doctor_bin) else (1, "build/doctor not built")
+
+    engines = []
+    for eng in ("patched", "run", "dx12", "mgrr"):
+        if os.path.isfile(os.path.join(repo, "engine", eng, "bin", "wine")):
+            engines.append(eng)
+
+    compat_dir = find_compat_dir(args.appid) if args.appid else None
+    log_path = args.log or (os.path.join(compat_dir, "arrack.log") if compat_dir else None)
+    fps_path = args.fps_log or (os.path.join(compat_dir, "arrack-fps.log") if compat_dir else None)
+    settings_path = args.settings or (os.path.join(compat_dir, "settings") if compat_dir else None)
+
+    game_log = read_tail(log_path, 80) if log_path else ""
+    addon_log = read_tail(os.path.join(repo, "build", "addon.log"), 40)
+    settings_text = read_tail(settings_path, 40) if settings_path else ""
+    fps_summary = summarize_fps(fps_path)
+
+    combined_for_diag = "\n".join([game_log, addon_log])
+    advice = diagnose_log(combined_for_diag)
+
+    # Privacy-redact all collected text fields
+    report = {
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "arrack": {
+            "branch": branch,
+            "commit": commit,
+            "engines": engines,
+            "doctor_ok": doctor_rc == 0,
+            "doctor": redact_text(doctor_out),
+        },
+        "game": {
+            "appid": args.appid,
+            "name": args.name,
+            "settings": redact_text(settings_text),
+            "fps": fps_summary,
+        } if (args.appid or args.name or log_path) else None,
+        "advice": advice,
+        "logs": {
+            "arrack_log_tail": redact_text(game_log),
+            "addon_log_tail": redact_text(addon_log),
+        },
+    }
+
+    if args.json:
+        output_text = json.dumps(report, indent=2) + "\n"
+    else:
+        lines = [
+            "# Arrack Privacy-Safe Diagnostic Report",
+            f"Generated: {report['generated_at']}",
+            f"Arrack: {branch} @ {commit} | Engines: {', '.join(engines) if engines else 'none'}",
+            "",
+            "## Hardware & Environment (`doctor`)",
+            "```",
+            report["arrack"]["doctor"] or "(no output)",
+            "```",
+        ]
+        if report["game"]:
+            g = report["game"]
+            lines += [
+                "",
+                f"## Game: {g.get('name') or 'Unknown'} ({g.get('appid') or 'standalone'})",
+            ]
+            if g.get("fps"):
+                f = g["fps"]
+                if f.get("samples", 0) > 0:
+                    lines.append(
+                        f"FPS: avg {f['avg_fps']} (min {f['min_fps']}, max {f['max_fps']}), "
+                        f"worst frame {f['worst_frame_ms']} ms, sound gaps {f['sound_gaps']} ({f['samples']} samples)"
+                    )
+                else:
+                    lines.append(f"FPS log present (0 samples, sound gaps {f.get('sound_gaps', 0)})")
+            if g.get("settings"):
+                lines += ["", "### Per-game settings", "```", g["settings"], "```"]
+        if advice:
+            lines += ["", "## Automatic Diagnosis"]
+            for item in advice:
+                lines.append(f"- **{item['title']}:** {item['advice']}")
+        if report["logs"]["arrack_log_tail"]:
+            lines += ["", "## Recent Game Log (redacted)", "```", report["logs"]["arrack_log_tail"], "```"]
+        if report["logs"]["addon_log_tail"]:
+            lines += ["", "## Recent Add-on Log (redacted)", "```", report["logs"]["addon_log_tail"], "```"]
+        output_text = "\n".join(lines) + "\n"
+
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as f:
+            f.write(output_text)
+    else:
+        sys.stdout.write(output_text)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

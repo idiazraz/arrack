@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Print verified per-game Arrack profile settings as KEY=VALUE lines."""
+import json
+import os
+import sys
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    include_experimental = False
+    as_json = False
+    appid = None
+    for a in args:
+        if a == "--include-experimental":
+            include_experimental = True
+        elif a == "--json":
+            as_json = True
+        elif not a.startswith("-"):
+            appid = a
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.path.join(repo, "profiles", "profiles.json")
+    if not os.path.isfile(path):
+        return 0
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    profiles = data.get("profiles", {})
+    if appid is None:
+        if as_json:
+            print(json.dumps(data, indent=2))
+        else:
+            for k, v in sorted(profiles.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0):
+                tag = "experimental" if v.get("experimental") else "verified"
+                print(f"{k}\t{tag}\t{v.get('name', '')}\t{v.get('summary', '')}")
+        return 0
+    entry = profiles.get(str(appid))
+    if not entry:
+        return 0
+    if entry.get("experimental") and not include_experimental:
+        if as_json:
+            print(json.dumps({"appid": str(appid), "applied": False, "profile": entry}))
+        return 0
+    env = dict(entry.get("env") or {})
+    eng = entry.get("engine")
+    if eng:
+        eng_path = os.path.join(repo, "engine", eng)
+        if os.path.isfile(os.path.join(eng_path, "bin", "wine")):
+            env["ARRACK_ENGINE"] = eng_path
+    if as_json:
+        print(json.dumps({"appid": str(appid), "applied": True, "profile": entry, "env": env}))
+        return 0
+    for k, v in sorted(env.items()):
+        print(f"{k}={v}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

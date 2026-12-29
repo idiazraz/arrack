@@ -30,6 +30,7 @@ test: all
 	build/audio-policy
 	tests/run.sh
 	tests/compat.sh
+	tests/app.sh
 # Needs the unpacked engine. Shows a small window for 4 seconds.
 test-gpu: all build/capture.dylib build/d3d11.exe
 	tests/gpu.sh
@@ -109,3 +110,12 @@ $(filter-out build/tess.exe,$(DX11_CHECKS)): build/%.exe: tests/%.c | build
 .PHONY: test-dx11
 test-dx11: $(DX11_CHECKS) build/winbridge.dylib
 	tests/dx11.sh
+
+APP_SOURCES := $(wildcard app/Sources/*.swift)
+build/ArrackApp: $(APP_SOURCES) | build
+	swiftc -target x86_64-apple-macosx15.0 -O -parse-as-library -framework Cocoa -framework SwiftUI -framework UniformTypeIdentifiers -framework CoreServices -o $@ $(APP_SOURCES)
+.PHONY: app test-app
+app: build/ArrackApp
+test-app: build/ArrackApp
+	build/ArrackApp --self-test
+	tests/app.sh
