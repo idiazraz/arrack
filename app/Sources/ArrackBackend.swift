@@ -300,6 +300,21 @@ final class ArrackStore: ObservableObject {
         await launchSteamWithArrack(restart: false, link: "steam://run/\(appid)")
     }
 
+    func stopGame(_ game: GameItem) {
+        let prefix = game.prefixPath
+        guard !prefix.isEmpty else {
+            statusBanner = "No Wine prefix found for \(game.name)."
+            return
+        }
+        DistributedNotificationCenter.default().postNotificationName(
+            NSNotification.Name("WineExternalQuitRequestNotification"),
+            object: nil,
+            userInfo: ["WinePrefix": prefix],
+            deliverImmediately: true
+        )
+        statusBanner = "Sent clean quit request to \(game.name)."
+    }
+
     func launchStandaloneGame(_ game: GameItem) async {
         guard let exe = game.exePath, FileManager.default.fileExists(atPath: exe) else {
             statusBanner = "Executable not found for \(game.name)."

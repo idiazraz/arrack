@@ -250,6 +250,43 @@ def gpu_reports():
     return {p.name for p in DIAG.glob("*.gpuRestart")}
 
 
+def post_external_quit(prefix):
+    """Ask Wine's macOS driver (winemac.drv) for a clean prefix-scoped quit."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        vp = ctypes.c_void_p
+        cf.CFNotificationCenterGetDistributedCenter.restype = vp
+        cf.CFStringCreateWithCString.argtypes = [vp, ctypes.c_char_p, ctypes.c_uint32]
+        cf.CFStringCreateWithCString.restype = vp
+        cf.CFDictionaryCreate.argtypes = [vp, ctypes.POINTER(vp), ctypes.POINTER(vp), ctypes.c_long, vp, vp]
+        cf.CFDictionaryCreate.restype = vp
+        cf.CFNotificationCenterPostNotification.argtypes = [vp, vp, vp, vp, ctypes.c_bool]
+        cf.CFRelease.argtypes = [vp]
+
+        utf8 = 0x08000100
+        center = cf.CFNotificationCenterGetDistributedCenter()
+        name = cf.CFStringCreateWithCString(None, b"WineExternalQuitRequestNotification", utf8)
+        key = cf.CFStringCreateWithCString(None, b"WinePrefix", utf8)
+        val = cf.CFStringCreateWithCString(None, str(prefix).encode("utf-8"), utf8)
+        key_cb = ctypes.c_void_p.in_dll(cf, "kCFTypeDictionaryKeyCallBacks")
+        val_cb = ctypes.c_void_p.in_dll(cf, "kCFTypeDictionaryValueCallBacks")
+        keys = (vp * 1)(key)
+        vals = (vp * 1)(val)
+        info = cf.CFDictionaryCreate(None, keys, vals, 1, ctypes.byref(key_cb), ctypes.byref(val_cb))
+        try:
+            cf.CFNotificationCenterPostNotification(center, name, None, info, True)
+        finally:
+            for obj in (info, val, key, name):
+                if obj:
+                    cf.CFRelease(obj)
+        return True
+    except Exception:
+        return False
+
+
 def close_test_game(compat, installdir, seen, log):
     images = game_images(installdir)
     if not images:
@@ -261,7 +298,13 @@ def close_test_game(compat, installdir, seen, log):
     prefix = compat / "pfx"
     if engine not in {"run", "patched", "dx12", "mgrr"} or not (prefix / "system.reg").is_file():
         return "still_running"
-    # Wine taskkill without /F posts WM_CLOSE. Never force past a save prompt.
+    # First ask winemac.drv for a clean prefix-scoped [NSApp terminate:] quit.
+    if post_external_quit(prefix):
+        for _ in range(10):
+            if not find_game_pids(installdir):
+                return "external_quit"
+            time.sleep(0.5)
+    # Fallback: Wine taskkill without /F posts WM_CLOSE. Never force past a save prompt.
     cmd = [str(REPO / "engine" / engine / "bin/wine"), r"C:\windows\system32\taskkill.exe"]
     for name in sorted(targets):
         cmd.extend(["/IM", name])

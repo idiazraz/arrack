@@ -30,13 +30,24 @@ prefix = tmp / "pfx"
 prefix.mkdir()
 (prefix / "system.reg").touch()
 log = "arrack: engine=/repo/engine/patched"
-with patch.object(mod, "game_images", side_effect=[{10: "Demo Game.exe"}, {}]), patch.object(mod.subprocess, "run") as run:
+with patch.object(mod, "game_images", side_effect=[{10: "Demo Game.exe"}, {}]), \
+        patch.object(mod, "post_external_quit", return_value=True) as ext_quit, \
+        patch.object(mod.subprocess, "run") as run:
+    assert mod.close_test_game(tmp, "Demo Game", {10}, log) == "external_quit"
+    ext_quit.assert_called_once_with(prefix)
+    run.assert_not_called()
+with patch.object(mod, "game_images", side_effect=[{10: "Demo Game.exe"}, {}]), \
+        patch.object(mod, "post_external_quit", return_value=False), \
+        patch.object(mod.subprocess, "run") as run:
     assert mod.close_test_game(tmp, "Demo Game", {10}, log) == "window_close"
     args, kwargs = run.call_args
     assert args[0][1:] == [r"C:\windows\system32\taskkill.exe", "/IM", "Demo Game.exe"]
     assert kwargs["env"]["WINEPREFIX"] == str(prefix)
-with patch.object(mod, "game_images", return_value={11: "Other.exe"}), patch.object(mod.subprocess, "run") as run:
+with patch.object(mod, "game_images", return_value={11: "Other.exe"}), \
+        patch.object(mod, "post_external_quit") as ext_quit, \
+        patch.object(mod.subprocess, "run") as run:
     assert mod.close_test_game(tmp, "Demo Game", {10}, log) == "still_running"
+    ext_quit.assert_not_called()
     run.assert_not_called()
 with patch.object(mod, "DIAG", tmp):
     first = tmp / "old.gpuRestart"

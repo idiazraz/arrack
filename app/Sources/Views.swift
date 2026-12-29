@@ -402,6 +402,7 @@ struct LibraryView: View {
                             GameRowCard(
                                 game: game,
                                 onPlay: { Task { await store.launchGame(game) } },
+                                onStop: { store.stopGame(game) },
                                 onSettings: { settingsGame = game },
                                 onReport: { onOpenReport(game) },
                                 onTrackFPS: {
@@ -423,6 +424,7 @@ struct LibraryView: View {
 struct GameRowCard: View {
     let game: GameItem
     let onPlay: () -> Void
+    let onStop: () -> Void
     let onSettings: () -> Void
     let onReport: () -> Void
     let onTrackFPS: () -> Void
@@ -517,6 +519,18 @@ struct GameRowCard: View {
                 }
                 .buttonStyle(.plain)
                 .help("Generate privacy-safe report")
+
+                Button(action: onStop) {
+                    Image(systemName: "stop.circle")
+                        .font(.system(size: 12))
+                        .foregroundColor(ArrackTheme.textSecondary)
+                        .padding(7)
+                        .background(ArrackTheme.obsidianBg.opacity(0.6))
+                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(ArrackTheme.hairline, lineWidth: 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .help("Request clean quit for this game")
 
                 Button(action: onSettings) {
                     Text("Settings")
@@ -707,6 +721,7 @@ struct StandaloneView: View {
                                 GameRowCard(
                                     game: game,
                                     onPlay: { Task { await store.launchGame(game) } },
+                                    onStop: { store.stopGame(game) },
                                     onSettings: { settingsGame = game },
                                     onReport: { onOpenReport(game) },
                                     onTrackFPS: {
