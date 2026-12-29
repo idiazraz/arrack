@@ -7,6 +7,7 @@
 | `wine-11.23-darwin-msync.patch` | Wine 11.23 | Windows sync objects in shared memory (from Blacksmith) |
 | `wine-11.23-display-lock.patch` | Wine 11.23 | fixes a deadlock when a game changes displays |
 | `wine-11.23-wow64-ss.patch` | Wine 11.23 | restores the 32-bit stack selector after macOS OpenGL calls (fixes Metal Gear Rising) |
+| `wine-11.23-winemac-crossover.patch` | Wine 11.23 | uncaptures fullscreen displays for macOS permission dialogs and adds prefix-scoped external quit (adapted from CrossOver 26.2.0, LGPL-2.1-or-later) |
 
 The DXMT patch has grown past its name:
 
@@ -24,7 +25,8 @@ The slot and index fixes were found through Madeira, which has its own versions.
 
 After standard setup, run `bin/build-patched` to create `engine/patched` (pass `--rebuild`
 to replace an idle existing build safely). It verifies the Wine and FreeType archives, builds
-Wine with Darwin msync, display locking, and the WoW64 stack-selector fix (`wow64cpu.dll`),
+Wine with Darwin msync, display locking, the WoW64 stack-selector fix (`wow64cpu.dll`), and the
+CrossOver-derived `winemac.drv` fixes (`winemac.so`),
 and applies the split tessellation fix to a clean copy of DXMT. See `build/patched-wine.log`
 and `build/dx12-build.log` for compiler output. The DXMT build script is shared with DX12.
 

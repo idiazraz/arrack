@@ -30,14 +30,14 @@ export FREETYPE_CFLAGS="-I$work/freetype-2.15.0/include" FREETYPE_LIBS="-L$root/
 tar xf deps/wine-11.23.tar.xz -C "$work"
 (
     cd "$work/wine-11.23"
-    for p in darwin-msync display-lock wow64-ss; do patch -p1 -F0 -f < "$root/patches/wine-11.23-$p.patch"; done
+    for p in darwin-msync display-lock wow64-ss winemac-crossover; do patch -p1 -F0 -f < "$root/patches/wine-11.23-$p.patch"; done
     mkdir ../obj; cd ../obj
     # FreeType is bundled with the engine, not installed in the system library path.
     ac_cv_lib_soname_freetype='@loader_path/../../libfreetype.6.dylib' ../wine-11.23/configure --enable-archs=i386,x86_64 --host=x86_64-apple-darwin --without-x \
         --without-gstreamer --without-vulkan --without-gnutls --without-sdl --disable-tests \
         CC='/usr/bin/clang -arch x86_64' CXX='/usr/bin/clang++ -arch x86_64'
     grep -q '^#define SONAME_LIBFREETYPE "@loader_path/../../libfreetype.6.dylib"' include/config.h
-    make -j8 dlls/ntdll/ntdll.so server/wineserver dlls/win32u/win32u.so dlls/wow64cpu/x86_64-windows/wow64cpu.dll
+    make -j8 dlls/ntdll/ntdll.so server/wineserver dlls/win32u/win32u.so dlls/winemac.drv/winemac.so dlls/wow64cpu/x86_64-windows/wow64cpu.dll
 ) >build/patched-wine.log 2>&1
 make build/winbridge.dylib winsteam
 cp -cRH engine/run "$work/run"
@@ -45,6 +45,7 @@ cp -cRH engine/run "$work/run"
 cp build/winbridge.dylib "$work/run/lib/"
 cp build/winsteam/* "$work/run/lib/winsteam/"
 for d in ntdll win32u; do cp "$work/obj/dlls/$d/$d.so" "$work/run/lib/wine/x86_64-unix/"; done
+cp "$work/obj/dlls/winemac.drv/winemac.so" "$work/run/lib/wine/x86_64-unix/"
 cp "$work/obj/server/wineserver" "$work/run/bin/"
 cp "$work/obj/dlls/wow64cpu/x86_64-windows/wow64cpu.dll" "$work/run/lib/wine/x86_64-windows/"
 bin/build-dx12 --dx11 "$work"

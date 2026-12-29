@@ -1,0 +1,147 @@
+# Adapted from CodeWeavers CrossOver 26.2.0 (crossover-sources-26.2.0.tar.gz,
+# LGPL-2.1-or-later) for Wine 11.23:
+# 1. Temporarily uncapture fullscreen displays during macOS permission dialogs
+#    (WineWillShowPermissionDialogNotification / WineDidShowPermissionDialogNotification).
+# 2. Support clean prefix-scoped external quit via WineExternalQuitRequestNotification.
+diff -ruN a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+--- a/dlls/winemac.drv/cocoa_app.h	2026-11-28 04:45:50
++++ b/dlls/winemac.drv/cocoa_app.h	2026-12-29 20:08:45
+@@ -76,6 +76,8 @@
+     NSMutableDictionary* originalDisplayModes;
+     NSMutableDictionary* latentDisplayModes;
+     BOOL displaysCapturedForFullscreen;
++    BOOL displaysTemporarilyUncapturedForDialog;
++    BOOL temporarilyIgnoreResignEventsForDialog;
+ 
+     NSArray*    cursorFrames;
+     int         cursorFrame;
+@@ -99,6 +101,8 @@
+ @property (nonatomic) CGEventSourceKeyboardType keyboardType;
+ @property (readonly, copy, nonatomic) NSEvent* lastFlagsChanged;
+ @property (readonly, nonatomic) BOOL areDisplaysCaptured;
++@property (readonly, nonatomic) BOOL displaysTemporarilyUncapturedForDialog;
++@property (readonly, nonatomic) BOOL temporarilyIgnoreResignEventsForDialog;
+ 
+ @property (readonly) BOOL clippingCursor;
+ @property (nonatomic) NSTimeInterval lastSetCursorPositionTime;
+diff -ruN a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+--- a/dlls/winemac.drv/cocoa_app.m	2026-11-28 04:45:50
++++ b/dlls/winemac.drv/cocoa_app.m	2026-12-29 20:08:45
+@@ -31,6 +31,12 @@
+ WINE_DEFAULT_DEBUG_CHANNEL(macdrv);
+ 
+ static NSString* const WineAppWaitQueryResponseMode = @"WineAppWaitQueryResponseMode";
++static NSString* const WineWillShowPermissionDialogNotification = @"WineWillShowPermissionDialogNotification";
++static NSString* const WineDidShowPermissionDialogNotification = @"WineDidShowPermissionDialogNotification";
++static NSString* const WineExternalQuitRequestNotification = @"WineExternalQuitRequestNotification";
++static NSString* const WineExternalQuitNotificationExeNameKey = @"ExeName";
++static NSString* const WineExternalQuitNotificationSourcePIDKey = @"SourcePID";
++static NSString* const WineExternalQuitNotificationWinePrefixKey = @"WinePrefix";
+ 
+ // Private notifications that are reliably dispatched when a window is moved by dragging its titlebar.
+ // The object of the notification is the window being dragged.
+@@ -117,6 +123,7 @@
+ @implementation WineApplicationController
+ 
+     @synthesize keyboardType, lastFlagsChanged;
++    @synthesize displaysTemporarilyUncapturedForDialog, temporarilyIgnoreResignEventsForDialog;
+     @synthesize applicationIcon;
+     @synthesize cursorFrames, cursorTimer, cursor;
+     @synthesize mouseCaptureWindow;
+@@ -1908,6 +1915,52 @@
+                     name:(NSString*)kTISNotifyEnabledKeyboardInputSourcesChanged
+                   object:nil];
+ 
++        /* Adapted from CrossOver 26.2.0 (LGPL-2.1-or-later): clean external quit by prefix. */
++        [dnc addObserver:self
++                selector:@selector(handleExternalQuitRequest:)
++                    name:WineExternalQuitRequestNotification
++                  object:nil
++      suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
++
++        /* Adapted from CrossOver 26.2.0 (LGPL-2.1-or-later): uncapture fullscreen for macOS permission dialogs. */
++        [nc addObserverForName:WineWillShowPermissionDialogNotification
++                        object:nil
++                         queue:[NSOperationQueue mainQueue]
++                    usingBlock:^(NSNotification *note){
++            if ([NSApp isActive])
++            {
++                if ([originalDisplayModes count] || displaysCapturedForFullscreen)
++                {
++                    NSNumber* displayID;
++                    for (displayID in originalDisplayModes)
++                    {
++                        CGDisplayModeRef mode = CGDisplayCopyDisplayMode([displayID unsignedIntValue]);
++                        [latentDisplayModes setObject:(id)mode forKey:displayID];
++                        CGDisplayModeRelease(mode);
++                    }
++
++                    CGRestorePermanentDisplayConfiguration();
++                    CGReleaseAllDisplays();
++                    [originalDisplayModes removeAllObjects];
++                    displaysCapturedForFullscreen = FALSE;
++                    displaysTemporarilyUncapturedForDialog = TRUE;
++                }
++                temporarilyIgnoreResignEventsForDialog = TRUE;
++            }
++        }];
++
++        [nc addObserverForName:WineDidShowPermissionDialogNotification
++                        object:nil
++                         queue:[NSOperationQueue mainQueue]
++                    usingBlock:^(NSNotification *note){
++            if (displaysTemporarilyUncapturedForDialog)
++            {
++                [self applicationDidBecomeActive:nil];
++                displaysTemporarilyUncapturedForDialog = FALSE;
++            }
++            temporarilyIgnoreResignEventsForDialog = FALSE;
++        }];
++
+         if ([NSApplication instancesRespondToSelector:@selector(yieldActivationToApplication:)])
+         {
+             /* App activation cooperation, starting in macOS 14 Sonoma. */
+@@ -2210,9 +2263,32 @@
+         forceNextMouseMoveAbsolute = TRUE;
+     }
+ 
++    - (void)handleExternalQuitRequest:(NSNotification *)notification
++    {
++        NSProcessInfo *ourProcess = [NSProcessInfo processInfo];
++        pid_t sourcePID = [notification.userInfo[WineExternalQuitNotificationSourcePIDKey] intValue];
++        NSString *targetExeName, *ourExeName, *ourPrefix, *otherPrefix;
++
++        if (sourcePID && sourcePID == ourProcess.processIdentifier) return;
++
++        otherPrefix = notification.userInfo[WineExternalQuitNotificationWinePrefixKey];
++        ourPrefix = ourProcess.environment[@"WINEPREFIX"];
++        if (!otherPrefix.length || !ourPrefix.length || ![ourPrefix isEqualToString:otherPrefix])
++            return;
++
++        targetExeName = notification.userInfo[WineExternalQuitNotificationExeNameKey];
++        ourExeName = [NSRunningApplication currentApplication].executableURL.lastPathComponent;
++        if (targetExeName.length && ![ourExeName isEqualToString:targetExeName])
++            return;
++
++        [NSApp terminate:NSApp];
++    }
++
+     - (void)applicationDidResignActive:(NSNotification *)notification
+     {
+         HWND foreground = NtUserGetForegroundWindow();
++
++        if (temporarilyIgnoreResignEventsForDialog) return;
+         WineWindow* window;
+ 
+         NtUserClipCursor(NULL);
+diff -ruN a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+--- a/dlls/winemac.drv/cocoa_window.m	2026-11-28 04:45:50
++++ b/dlls/winemac.drv/cocoa_window.m	2026-12-29 20:08:45
+@@ -2747,6 +2747,7 @@
+     - (void)windowDidResignKey:(NSNotification *)notification
+     {
+         if (causing_becomeKeyWindow) return;
++        if ([[WineApplicationController sharedController] temporarilyIgnoreResignEventsForDialog]) return;
+ 
+         macdrv_window_lost_focus(hwnd);
+     }
