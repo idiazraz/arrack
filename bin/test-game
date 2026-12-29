@@ -211,9 +211,8 @@ def parse_cloud_delta(lines, appid):
 
 
 def find_game_pids(installdir):
-    # Match actual Wine game processes (comm starts with a Windows drive path like Z:\ or C:\),
-    # never shell wrappers like addon/tools/arrack/run or bin/arrack-run.
-    out = run_cmd(["ps", "-axo", "pid=,args="]).stdout
+    # macOS comm excludes arguments. An installer may have the game path in its arguments.
+    out = run_cmd(["ps", "-axo", "pid=,comm="]).stdout
     needle = f"/{installdir}/".lower()
     win_needle = f"\\{installdir}\\".lower()
     pids = []
@@ -235,8 +234,7 @@ def find_game_pids(installdir):
             continue
         if needle not in cmd and win_needle not in cmd:
             continue
-        exe_part = cmd.split(".exe", 1)[0] + ".exe" if ".exe" in cmd else ""
-        if not exe_part or any(ig in exe_part for ig in IGNORED_EXES):
+        if not cmd.endswith(".exe") or any(ig in cmd for ig in IGNORED_EXES):
             continue
         pids.append(pid)
     return pids
@@ -269,7 +267,10 @@ def steam_exe_alive():
 def render_markdown(db):
     hw = db.get("hardware", {})
     games = sorted(db.get("games", []), key=lambda g: g.get("name", "").lower())
+    tested = [g for g in games if g.get("verification") in ("startup", "gameplay", "benchmark", "menu")]
+    gameplay = sum(g["verification"] == "gameplay" and g.get("status") in ("playable", "playable_with_issues") for g in tested)
     labels = {
+        "menu": "Menu only",
         "playable": "Playable",
         "playable_with_issues": "Playable (issues)",
         "experimental": "Experimental",
@@ -286,8 +287,10 @@ def render_markdown(db):
         "",
         f"Tested on one x86 Mac: **{hw.get('cpu', 'unknown')}**, **{hw.get('gpu', 'unknown')}**, macOS **{hw.get('macos', 'unknown')}**.",
         "",
+        f"**Phase 2** · {len(tested)}/20 Windows games tested · {gameplay}/10 with verified gameplay",
+        "",
         "`Rendered (startup)` and `Launched` entries come from unattended startup checks (~40 s), not full gameplay.",
-        "`Playable` entries included manual input or tutorial checks.",
+        "`Playable` requires in-game input or a tutorial check. Menus, garages and benchmarks count only toward games tested.",
         "",
         "| Game | AppID | Status | Check | API / Engine | Avg FPS (worst ms) | Gaps | Cloud | GPU resets | Notes |",
         "|---|---:|---|---|---|---:|---:|---|---:|---|",
@@ -416,6 +419,9 @@ def main():
     gpu_before = count_gpu_restarts()
     cloud_lines_before = len(cloud_path.read_text(errors="replace").splitlines()) if cloud_path.is_file() else 0
 
+    if find_game_pids(info["installdir"]):
+        sys.exit("Game already running. Close it before starting an unattended test.")
+
     send = run_cmd([str(REPO / "build/sendlink"), str(steam_pid), f"steam://rungameid/{args.appid}"])
     if send.returncode != 0:
         sys.exit(f"Failed to send Steam launch link: {send.stderr.strip()}")
@@ -456,9 +462,9 @@ def main():
 
     uptime_s = round((time.monotonic() - started_at), 1) if started_at is not None else 0.0
 
-    # Clean shutdown: signal only game .exe PIDs, never steam_osx or steam.exe.
-    clean_exit = True
-    remaining = find_game_pids(info["installdir"])
+    # Only signal game processes observed during this test.
+    remaining = seen_pids.intersection(find_game_pids(info["installdir"]))
+    clean_exit = started_at is not None and not remaining
     if remaining:
         for pid in remaining:
             try:
@@ -470,9 +476,8 @@ def main():
             if not find_game_pids(info["installdir"]) and not steam_exe_alive():
                 break
             time.sleep(1)
-        still = find_game_pids(info["installdir"])
+        still = remaining.intersection(find_game_pids(info["installdir"]))
         if still:
-            clean_exit = False
             for pid in still:
                 try:
                     os.kill(pid, signal.SIGKILL)
@@ -529,7 +534,7 @@ def main():
         "anti_cheat": layout["anti_cheat"],
         "gpu_resets_delta": gpu_delta,
         "exit_code": alog["exit_code"],
-        "clean_exit": clean_exit,
+        "clean_exit": clean_exit and alog["exit_code"] == 0,
         "error_highlights": alog["error_highlights"],
         "notes": args.notes or (
             f"Unattended {args.duration}s startup check."

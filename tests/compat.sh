@@ -15,6 +15,22 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 tmp = Path(sys.argv[2])
 
+from unittest.mock import patch
+from types import SimpleNamespace
+processes = r"""10 Z:\Steam\common\Demo Game\game.exe
+11 C:\Windows\msiexec.exe
+12 /bin/bash
+13 Z:\Steam\common\Demo Game\UnityCrashHandler64.exe
+14 Z:\Steam\common\Other\game.exe"""
+with patch.object(mod, "run_cmd", return_value=SimpleNamespace(stdout=processes)) as cmd:
+    assert mod.find_game_pids("Demo Game") == [10]
+    cmd.assert_called_once_with(["ps", "-axo", "pid=,comm="])
+
+rows = [{"name": "Example", "status": status, "verification": check} for status, check in [
+    ("menu", "menu"), ("blocked", "startup"), ("native_mac", "inspect"),
+    ("playable_with_issues", "gameplay"), ("experimental", "benchmark")]]
+assert "4/20 Windows games tested · 1/10 with verified gameplay" in mod.render_markdown({"games": rows})
+
 fps = mod.parse_fps_log("100 60.0 18.5 0\n101 120.0 10.2 1\n")
 assert fps == {"samples": 2, "avg_fps": 90.0, "min_fps": 60.0, "max_fps": 120.0, "worst_frame_ms": 18.5, "sound_gaps": 1}, fps
 
@@ -52,4 +68,5 @@ assert "Demo" in text and "alice" not in text and "TestGPU" in text
 print("ok   test-game parsers, redaction, and markdown rendering")
 PY
 "$here/bin/test-game" --render-only --db "$here/docs/compatibility.json" --md "$t/live.md" >/dev/null
-cmp -s "$here/docs/compatibility.md" "$t/live.md" && echo "ok   docs/compatibility.md matches compatibility.json"
+cmp -s "$here/docs/compatibility.md" "$t/live.md"
+echo "ok   docs/compatibility.md matches compatibility.json"
