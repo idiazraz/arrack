@@ -9,6 +9,8 @@ if [ "${1:-}" = --remove ]; then
     echo "removed, Steam opens normally again"; exit 0
 fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$root/LICENSE" "$root/THIRD_PARTY_LICENSES.md" "$app/Contents/Resources/"
+rm -rf "$app/Contents/Resources/LICENSES"; cp -R "$root/LICENSES" "$app/Contents/Resources/LICENSES"
 swiftc -target x86_64-apple-macosx15.0 -O -parse-as-library \
     -framework Cocoa -framework SwiftUI -framework UniformTypeIdentifiers -framework CoreServices \
     -o "$exe" "$root"/app/Sources/*.swift
