@@ -16,6 +16,13 @@ By default (unset), the updated window adapter (`winbridge.dylib`) checks macOS 
 permission without blocking and skips audio input if permission is not granted. This prevents
 hangs during microphone setup while leaving voice chat working once permission is granted.
 
+## Mortal Kombat X
+
+If the menu takes seconds to respond, add `WINEMSYNC=0` to `steamapps/compatdata/307780/settings`.
+Practice ran at 60 FPS on the RX 6800 XT with this setting at 1280×720 windowed and automatic
+graphics configuration off. The same windowed setup stalled with fast sync enabled.
+Remove the line to restore the default.
+
 ## Steam Cloud
 
 Arrack registers as `arrack_proton` so Valve's Mac client enables its built-in Proton path

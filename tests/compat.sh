@@ -48,12 +48,18 @@ assert alog["exit_code"] == 0
 assert alog["error_highlights"] and "alice" not in alog["error_highlights"][0] and "76561198000000001" not in alog["error_highlights"][0]
 
 cloud = mod.parse_cloud_delta([
+    "[2026] [AppID 550] Upload OK for file SECRET",
+    "[2026] [AppID 551] Upload OK for file OTHER",
     "[2026] [AppID 550] Download OK for file SECRET",
     "[2026] [AppID 550] Skipping download of file SECRET to our platform, failed to resolve path",
     "[2026] [AppID 550] YldWriteCacheDirectoryToFile - empty vector, deleting '~/remotecache.vdf'",
     "[2026] [AppID 550] deleting file SECRET",
 ], 550)
-assert cloud == {"cloud_downloaded": 1, "cloud_unresolved": 1, "cloud_persisted": 0, "cloud_deleted": 1}, cloud
+assert cloud == {"cloud_uploaded": 1, "cloud_downloaded": 1, "cloud_unresolved": 1, "cloud_persisted": 0, "cloud_deleted": 1}, cloud
+
+for field, label in (("cloud_uploaded", "uploaded"), ("cloud_persisted", "retained")):
+    assert f"2 {label}" in mod.render_markdown({"games": [{"appid": 550, field: 2}]})
+    assert "1 deleted!" in mod.render_markdown({"games": [{"appid": 550, field: 2, "cloud_deleted": 1}]})
 
 db = tmp / "compat.json"; md = tmp / "compat.md"
 mod.upsert_db(db, md, {

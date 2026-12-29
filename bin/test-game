@@ -188,7 +188,7 @@ def parse_arrack_log(text):
 
 def parse_cloud_delta(lines, appid):
     tag = f"[AppID {appid}]"
-    downloaded = unresolved = persisted = skipped_rules = deleted_files = 0
+    downloaded = uploaded = unresolved = persisted = skipped_rules = deleted_files = 0
     for line in lines:
         if tag not in line:
             continue
@@ -198,12 +198,15 @@ def parse_cloud_delta(lines, appid):
             unresolved += 1
         if "Skipping rule " in line and "ResolvePath" in line and "failed" in line:
             skipped_rules += 1
+        if "Upload OK for file" in line:
+            uploaded += 1
         if "Persisting file" in line:
             persisted += 1
         if re.search(r"\bdeleting\b", line, re.I) and "remotecache.vdf" not in line.lower():
             deleted_files += 1
     return {
         "cloud_downloaded": downloaded,
+        "cloud_uploaded": uploaded,
         "cloud_unresolved": unresolved + skipped_rules,
         "cloud_persisted": persisted,
         "cloud_deleted": deleted_files,
@@ -318,7 +321,12 @@ def render_markdown(db):
         elif cdl or cconf:
             cloud_s = f"{cdl} dl" + (f", {cconf} conflict kept" if cconf else "")
         else:
-            cloud_s = "none/n/a"
+            cloud_s = ""
+        if not (cdel or cbad):
+            for field, label in (("cloud_uploaded", "uploaded"), ("cloud_persisted", "retained")):
+                if g.get(field):
+                    cloud_s += (", " if cloud_s else "") + f"{g[field]} {label}"
+        cloud_s = cloud_s or "none/n/a"
         resets = g.get("gpu_resets_delta", 0)
         notes = redact(g.get("notes", "")).replace("|", "\\|")
         ac = g.get("anti_cheat") or []
