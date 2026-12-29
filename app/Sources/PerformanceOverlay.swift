@@ -13,7 +13,7 @@ final class PerformanceOverlayController {
         let view = PerformanceOverlayView(store: store)
         let hosting = NSHostingView(rootView: view)
         let p = NSPanel(
-            contentRect: NSRect(x: 40, y: 40, width: 280, height: 112),
+            contentRect: NSRect(x: 40, y: 40, width: 264, height: 84),
             styleMask: [.nonactivatingPanel, .hudWindow, .borderless],
             backing: .buffered,
             defer: false
@@ -27,7 +27,7 @@ final class PerformanceOverlayController {
         p.contentView = hosting
         if let screen = NSScreen.main {
             let frame = screen.visibleFrame
-            p.setFrameOrigin(NSPoint(x: frame.minX + 24, y: frame.maxY - 136))
+            p.setFrameOrigin(NSPoint(x: frame.minX + 24, y: frame.maxY - p.frame.height - 24))
         }
         p.orderFront(nil)
         self.panel = p
@@ -35,100 +35,67 @@ final class PerformanceOverlayController {
 
     func hide() {
         panel?.orderOut(nil)
+        panel = nil
     }
 }
 
 struct PerformanceOverlayView: View {
     @ObservedObject var store: ArrackStore
     @State private var samples: [FpsSample] = []
-    private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
-
-    var latest: FpsSample? { samples.last }
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var live = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("arrack")
-                    .font(.system(size: 13, weight: .regular, design: .serif).italic())
-                    .foregroundColor(ArrackTheme.amberBright)
-                Text(store.trackedGameName)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(ArrackTheme.textSecondary)
-                    .lineLimit(1)
-                Spacer()
-                Button {
-                    store.overlayEnabled = false
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundColor(ArrackTheme.textSecondary)
-                }
-                .buttonStyle(.plain)
+        let latest = samples.last
+        VStack(spacing: 5) {
+            HStack(spacing: 7) {
+                Text(store.trackedGameName).font(.callout.weight(.medium)).lineLimit(1)
+                    .truncationMode(.middle).help(store.trackedGameName)
+                Spacer(minLength: 0)
+                if !live && latest != nil { Text("Last").font(.caption).foregroundStyle(ArrackTheme.chromeCool) }
+                Button("Close overlay", systemImage: "xmark") { store.overlayEnabled = false }
+                    .labelStyle(.iconOnly).buttonStyle(.plain).frame(width: 21, height: 21)
             }
-
-            HStack(alignment: .bottom, spacing: 14) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(latest.map { String(format: "%.0f", $0.fps) } ?? "--")
-                        .font(.system(size: 28, weight: .semibold, design: .monospaced))
-                        .foregroundColor(ArrackTheme.textPrimary)
-                    Text("FPS")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundColor(ArrackTheme.amberCore)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Worst: \(latest.map { String(format: "%.1f ms", $0.worstFrameMs) } ?? "--")")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(ArrackTheme.chromeCool)
-                    Text("Audio gaps: \(latest.map { "\($0.soundGaps)" } ?? "0")")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor((latest?.soundGaps ?? 0) > 0 ? ArrackTheme.amberBright : ArrackTheme.textSecondary)
-                }
-
-                Spacer()
-
-                SparklineView(values: samples.suffix(24).map(\.fps))
-                    .frame(width: 74, height: 32)
+            if let latest {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(String(format: "%.0f", latest.fps)).font(.system(size: 24, weight: .bold))
+                        Text("FPS").font(.caption.bold()).foregroundStyle(ArrackTheme.chromeCool)
+                    }.accessibilityElement(children: .combine)
+                    Spacer(minLength: 0)
+                    if !reduceMotion {
+                        SparklineView(values: samples.suffix(24).map(\.fps))
+                            .frame(maxWidth: 65, maxHeight: 28).accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(String(format: "Worst %.1f ms", latest.worstFrameMs))
+                        Text("Audio gaps \(latest.soundGaps)")
+                    }.font(.callout).fixedSize()
+                }.monospacedDigit()
+            } else {
+                Text("Waiting for frame data…").font(.callout).foregroundStyle(ArrackTheme.textSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(width: 280, height: 108)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(ArrackTheme.obsidianBg.opacity(0.92))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(ArrackTheme.amberCore.opacity(0.45), lineWidth: 1)
-                )
-        )
-        .onReceive(timer) { _ in
-            reloadSamples()
-        }
-        .onAppear {
-            reloadSamples()
-        }
-    }
-
-    private func reloadSamples() {
-        guard let path = store.trackedFpsLogPath,
-              let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+        .padding(.horizontal, 13).padding(.vertical, 8)
+        .frame(width: 264, height: 84)
+        .foregroundStyle(.white)
+        .background(ArrackTheme.obsidianBg.opacity(opaque ? 1 : 0.96), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.32)))
+        .task(id: store.trackedFpsLogPath) {
             samples = []
-            return
+            guard let path = store.trackedFpsLogPath else { return }
+            repeat {
+                let next = await Task.detached(priority: .utility) {
+                    GameLog.samples(GameLog.tail(path, limit: 4096))
+                }.value
+                guard !Task.isCancelled else { break }
+                samples = next
+                live = (next.last?.timestamp ?? 0) >= Date().timeIntervalSince1970 - 5
+                try? await Task.sleep(for: .seconds(1))
+            } while !Task.isCancelled
         }
-        let lines = text.components(separatedBy: .newlines).suffix(30)
-        var parsed: [FpsSample] = []
-        for line in lines {
-            let p = line.split(separator: " ")
-            if p.count >= 4,
-               let ts = TimeInterval(p[0]),
-               let fps = Double(p[1]),
-               let ms = Double(p[2]),
-               let gaps = Int(p[3]) {
-                parsed.append(FpsSample(timestamp: ts, fps: fps, worstFrameMs: ms, soundGaps: gaps))
-            }
-        }
-        samples = parsed
     }
 }
 

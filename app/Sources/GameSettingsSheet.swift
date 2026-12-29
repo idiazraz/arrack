@@ -9,7 +9,7 @@ struct GameSettingsSheet: View {
 
     private var validCap: Bool {
         let cap = settings.fpsCap.trimmingCharacters(in: .whitespaces)
-        return cap.isEmpty || (Int(cap) ?? 0) > 0
+        return cap.isEmpty || (Int(cap) ?? 0) >= 10
     }
 
     var body: some View {
@@ -23,7 +23,7 @@ struct GameSettingsSheet: View {
                             .accessibilityLabel("Frame rate limit in frames per second")
                         Text("FPS")
                     }
-                    if !validCap { Text("Enter a positive whole number or leave it blank.").foregroundStyle(CompatStatus.blocked.color) }
+                    if !validCap { Text("Enter a whole number of at least 10 or leave it blank.").foregroundStyle(CompatStatus.blocked.color) }
                     Toggle("Show Apple’s frame rate and timing overlay", isOn: $settings.showMetalHUD)
                 }
                 Picker("Microphone", selection: $settings.micPolicy) {
