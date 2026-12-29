@@ -13,7 +13,8 @@ Opening `Arrack.app` directly opens the native window; opening a `steam://` shor
 - **Standalone `.exe` launcher:** Add any compatible Windows `.exe` and launch it independently via `bin/arrack-run --standalone` in its own prefix under `~/Library/Application Support/Arrack/compatdata/`.
 - **Wine environment management:** Check Steam Cloud health (`bin/check-cloud`), back up saves, reveal prefixes in Finder, or archive an existing prefix (`pfx.backup-<timestamp>`) before rebuilding so saves are never deleted.
 - **Privacy-safe crash reports (`bin/arrack-report`):** Collects hardware checks (`build/doctor`), game settings, FPS summaries, automatic error advice for common Wine/DXMT/SteamAPI/GPU/audio failures, and recent logs while stripping usernames, `$HOME`, Steam64 IDs, `userdata` account IDs, emails, and LAN IPs.
-- **Guided setup, repair, and safe uninstall:** Runs hardware and Steam integration checks, rebuilds core libraries (`make all`), registers or restores `steam://` links, and uninstalls `Arrack.app` without touching Steam games, prefixes, or saves.
+- **First-run step-by-step install wizard:** Automatically opens on first launch (or whenever core libraries or engines are missing) and walks through 5 steps — Mac Check (`doctor`), Core & Engine (`make all` / `bin/build-engine` with live output), Steam Links (`steam://`), Start Steam with Arrack, and Ready — saving completion to `~/Library/Application Support/Arrack/setup-complete.json`. Replay it anytime from **Setup & Repair** or with `open -a ~/Applications/Arrack.app --args --wizard`.
+- **Repair and safe uninstall:** Rebuilds core libraries (`make all`), registers or restores `steam://` links, and uninstalls `Arrack.app` without touching Steam games, prefixes, or saves.
 
 ## Build and test
 

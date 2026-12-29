@@ -82,6 +82,9 @@ struct MainView: View {
         .sheet(item: $settingsGame) { game in
             GameSettingsSheet(store: store, game: game)
         }
+        .sheet(isPresented: $store.showSetupWizard) {
+            SetupWizardView(store: store)
+        }
         .task {
             await store.refreshAll()
         }
@@ -1020,6 +1023,9 @@ struct SetupRepairView: View {
                         .foregroundColor(ArrackTheme.textSecondary)
 
                     HStack(spacing: 10) {
+                        Button("Run Setup Wizard…") {
+                            store.showSetupWizard = true
+                        }
                         Button("Repair Core Build (make all)") {
                             Task { await store.repairCoreBuild() }
                         }
