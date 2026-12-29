@@ -2,19 +2,33 @@
 
 `bin/install-app` builds and installs the native macOS SwiftUI launcher at `~/Applications/Arrack.app` and registers it for `steam://` and `steamlink://` links.
 
-Opening `Arrack.app` directly opens the native window; opening a `steam://` shortcut forwards straight to Steam with Arrack enabled.
+Opening Arrack takes you to **Library** after setup. Opening a Steam shortcut sends it to Steam with Arrack enabled. The launcher uses a dark appearance in both macOS themes.
 
-## What it includes
+## Find and play a game
 
-- **Steam library:** Discovers installed Steam games across all `libraryfolders.vdf` libraries, shows verified compatibility badges and FPS from `docs/compatibility.json`, warns when anti-cheat folders are detected (never bypassing them), and launches games with one click.
-- **Per-game graphics and runtime settings:** Edits `steamapps/compatdata/<appid>/settings` safely (`ARRACK_ENGINE`, `ARRACK_HUD=1`, `ARRACK_FPS_CAP`, `WINEMSYNC=0`, `ARRACK_CPUS=0`, `ARRACK_ALT_TAB=0`, `ARRACK_GPU_LOG=1`, `ARRACK_DISABLE_MIC`, `ARRACK_NO_PROFILE=1`).
-- **FPS and frame-time overlay:** Toggle the floating native HUD in the sidebar to watch live FPS, worst frame time (ms), audio gaps, and a sparkline from `arrack-fps.log`, or turn on Apple's Metal HUD per game (`ARRACK_HUD=1`).
-- **Compatibility profiles (`profiles/profiles.json`):** Verified per-game defaults (only for tested games) apply automatically before user `settings`, and can be inspected with `bin/arrack-profile` or applied inside Settings.
-- **Standalone `.exe` launcher:** Add any compatible Windows `.exe` and launch it independently via `bin/arrack-run --standalone` in its own prefix under `~/Library/Application Support/Arrack/compatdata/`.
-- **Wine environment management:** Check Steam Cloud health (`bin/check-cloud`), back up saves, reveal prefixes in Finder, or archive an existing prefix (`pfx.backup-<timestamp>`) before rebuilding so saves are never deleted.
-- **Privacy-safe crash reports (`bin/arrack-report`):** Collects hardware checks (`build/doctor`), game settings, FPS summaries, automatic error advice for common Wine/DXMT/SteamAPI/GPU/audio failures, and recent logs while stripping usernames, `$HOME`, Steam64 IDs, `userdata` account IDs, emails, and LAN IPs.
-- **First-run step-by-step install wizard:** Automatically opens on first launch (or whenever core libraries or engines are missing) and walks through 5 steps — Mac Check (`doctor`), Core & Engine (`make all` / `bin/build-engine` with live output), Steam Links (`steam://`), Start Steam with Arrack, and Ready — saving completion to `~/Library/Application Support/Arrack/setup-complete.json`. Replay it anytime from **Setup & Repair** or with `open -a ~/Applications/Arrack.app --args --wizard`.
-- **Repair and safe uninstall:** Rebuilds core libraries (`make all`), registers or restores `steam://` links, and uninstalls `Arrack.app` without touching Steam games, prefixes, or saves.
+Arrack reads installed games from the Steam libraries listed in `libraryfolders.vdf`. Switch between a grid and a list, search by name or Steam app ID, filter by test status, or sort by compatibility, name or size. Arrack reads Steam’s cached artwork on this Mac and uses initials when there’s no picture. It downloads no artwork.
+
+Choose **Play** on a game card, or open the artwork or title for details. The game page shows the test result, what it means, frame rate and settings. Use **More** to find game files or request a clean quit. Press **⌘R** to refresh, **⌘[** to go back or **⌘P** to play from game details when Play is available.
+
+- **Compatibility** comes from [Arrack’s test results](compatibility.json). The Playable filter includes games with known issues. Reaching a menu, displaying a picture or starting a launcher does not establish gameplay. Untested games have no recorded result. Unsupported games explain the blocker and require confirmation under **More** to try a launch.
+- **Anti-cheat warnings** open in game details before launch. Anti-cheat may prevent a game from starting or connecting online. Arrack never bypasses it.
+- **Game activity** uses recent start and exit messages in `arrack.log` and fresh frame data in `arrack-fps.log`. A Steam game that stops writing data may still be running after the label disappears. Check Steam before launching again. A crash or failed run offers advice and a report for that game.
+- **Standalone** lets you add a Windows `.exe` with the plus button. Arrack uses `bin/arrack-run --standalone` and a separate Windows folder under `~/Library/Application Support/Arrack/compatdata/`. Removing an entry keeps its files and saves.
+
+## Settings and frame rate
+
+**Settings** includes a frame limit (blank for no limit, otherwise at least 10 FPS), Apple’s graphics overlay and microphone access. **Advanced** contains engine, syncing, CPU, Alt+Tab, graphics logging and profile options. Changes take effect on the next launch. **Apply profile now** writes the built-in settings immediately.
+
+Steam games use `steamapps/compatdata/<appid>/settings`. Verified defaults from [profiles](../profiles/profiles.json) load before user settings. You can inspect them with `bin/arrack-profile`. The editor supports `ARRACK_ENGINE`, `ARRACK_HUD`, `ARRACK_FPS_CAP`, `WINEMSYNC`, `ARRACK_CPUS`, `ARRACK_ALT_TAB`, `ARRACK_GPU_LOG`, `ARRACK_DISABLE_MIC` and `ARRACK_NO_PROFILE`.
+
+**Last sample** shows the most recent local frames per second (FPS). **Test average** comes from the compatibility record when no sample is available. **Watch FPS** follows that game in a floating panel with worst frame time in milliseconds and audio gaps. **Last** marks stale readings. Toggle the panel in the sidebar. Reduce Motion hides its moving graph and Reduce Transparency makes the backdrop opaque.
+
+## Setup and recovery
+
+- **Guided setup** opens on first launch or when components are missing. Check this Mac, prepare Arrack, choose how shortcuts open, connect Steam and review the results. Link changes and starting Steam are optional. Choose **Finish later** or return to any step. Finishing requires passing the Mac checks and installing the components and an engine. Arrack records completion in `~/Library/Application Support/Arrack/setup-complete.json`.
+- **Setup & Repair** lets you repeat setup, recheck the Mac, restart Steam after confirmation, and change shortcut handling. You can also start the wizard with `open -a ~/Applications/Arrack.app --args --wizard`. Repair runs `make all` and registers Steam shortcuts with Arrack. Building the engine runs `bin/build-engine`. Expand **Build details** for the output when the command finishes. Uninstall removes the app and restores Steam links while keeping games, Windows folders and saves.
+- **Saves & Files** lets you check Steam Cloud, back up saves and show files in Finder. Close the game before using **Archive and reset** under **More**. It moves the existing Windows folder (Wine prefix) to `pfx.backup-<timestamp>`. The next launch creates a new folder. You may need to restore local saves from the backup.
+- **Reports & Logs** uses `bin/arrack-report` for this Mac or a selected game. Review hardware checks, settings, frame summaries, recent logs and suggested fixes. You can also check for graphics resets. The report masks common personal details including usernames, home paths, account IDs, email and local network addresses. Review the text before copying, saving or sharing it. Nothing is sent automatically.
 
 ## Build and test
 
