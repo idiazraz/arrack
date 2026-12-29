@@ -40,9 +40,8 @@ struct PrefixesView: View {
                                     working = game.id
                                     Task { await store.backupSaves(for: game); working = nil }
                                 }.disabled(!game.hasPrefix)
-                                Button("Show in Finder") {
-                                    store.revealInFinder(game.hasPrefix ? game.prefixPath : game.compatDir)
-                                }.help(game.prefixPath)
+                                let folder = game.hasPrefix ? game.prefixPath : game.installPath
+                                Button("Show in Finder") { store.revealInFinder(folder) }.help(folder)
                                 Spacer()
                                 Menu("More", systemImage: "ellipsis.circle") {
                                     Button("Archive and reset…") { archive = game }.disabled(!game.hasPrefix)

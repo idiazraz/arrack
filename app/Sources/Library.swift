@@ -62,7 +62,7 @@ struct LibraryView: View {
                             Text("\(items.count)").font(.title2).foregroundStyle(ArrackTheme.textSecondary)
                             Spacer()
                             if !standalone && filter == .all {
-                                Text("\(items.filter { $0.status.isPlayable }.count) playable or playable with issues")
+                                Text("\(items.filter { $0.status == .playable }.count) playable   ·   \(items.filter { $0.status == .playableWithIssues }.count) with issues")
                                     .font(.callout).foregroundStyle(ArrackTheme.textSecondary)
                             }
                         }

@@ -84,6 +84,9 @@ struct ArrackLauncherApp: App {
             let out = s.serialize(arrackRoot: "/tmp/arrack")
             let ok = out.contains("WINEMSYNC=0") && out.contains("ARRACK_HUD=1") && out.contains("ARRACK_FPS_CAP=120")
                 && ArrackStore.vdfValue("appid", in: "\"appid\"\t\"307780\"") == "307780"
+                && GameActivity.read(log: "Checking files", freshFrames: false, recentStart: true, pending: true) == .launching
+                && GameActivity.read(log: "game finished, exit code 0", freshFrames: false, recentStart: true, pending: true) == .idle
+                && GameActivity.read(log: "", freshFrames: true, recentStart: false) == .running
                 && GameActivity.read(log: "steam.exe: game started", freshFrames: false, recentStart: true) == .running
                 && GameActivity.read(log: "steam.exe: game started", freshFrames: false, recentStart: false) == .idle
                 && GameActivity.read(log: "game finished, exit code 0\r\n", freshFrames: true, recentStart: true) == .idle

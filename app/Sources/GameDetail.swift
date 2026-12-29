@@ -94,15 +94,22 @@ struct GameActions: View {
 extension GameItem {
     var reason: String {
         switch status {
-        case .playable: return "Gameplay was tested. Other modes and online play may differ."
+        case .playable:
+            if notes.contains("Combat unverified") { return "The tutorial was reached. Combat is unconfirmed." }
+            return "Gameplay was tested. Other modes and online play may differ."
         case .playableWithIssues:
             if notes.contains("Default sync stalled") { return "The menu can freeze. The built-in settings turn off fast syncing." }
             if notes.contains("audio gaps") { return "Gameplay was tested, but the sound can cut out." }
             if notes.contains("Quit shortcuts") { return "Single-player worked, but the usual quit shortcuts failed." }
             return "Gameplay worked with limitations. Check the test notes before playing."
-        case .menuOnly: return "The game reached its menu or opening screen. Full gameplay is unconfirmed."
+        case .menuOnly:
+            if notes.contains("Garage verified"), notes.contains("historical GPU resets") { return "The garage opened with visual glitches. Previous tests recorded graphics resets." }
+            if notes.contains("first room rendered") { return "The first room appeared. Full gameplay is unconfirmed." }
+            return "The game reached its menu or opening screen. Full gameplay is unconfirmed."
         case .rendered: return "The game displayed an image. Gameplay is unconfirmed."
-        case .experimental: return "Only early tests are available. The game may be unstable."
+        case .experimental:
+            if notes.contains("3 GPU resets"), notes.contains("no new resets") { return "Earlier tests recorded graphics resets. The latest launch had none. The game may be unstable." }
+            return "Only early tests are available. The game may be unstable."
         case .launched: return "The launcher started. Gameplay is unconfirmed."
         case .blocked:
             if notes.contains("copy protection") { return "Copy protection stops the game before it starts." }
@@ -119,6 +126,7 @@ struct GameDetail: View {
     let settings: () -> Void
     let report: () -> Void
     @State private var confirmRemoval = false
+    @State private var confirmLaunch = false
 
     var body: some View {
         GameSession(store: store, game: game) { activity, fps in
@@ -130,11 +138,18 @@ struct GameDetail: View {
                     HStack(spacing: 14) {
                         Text(game.name).font(.title.bold()).textSelection(.enabled)
                         Spacer()
-                        if game.status != .blocked || activity == .running {
+                        if activity == .running {
+                            PlayButton(store: store, game: game, activity: activity)
+                        } else if game.status != .blocked {
                             PlayButton(store: store, game: game, activity: activity)
                                 .keyboardShortcut("p", modifiers: .command)
                         }
                         Menu("More", systemImage: "ellipsis.circle") {
+                            if game.status == .blocked && activity != .running && activity != .launching {
+                                Button("Try launching…") { confirmLaunch = true }
+                                    .disabled(store.isBusy || !store.engineReady || !store.steamInstalled ||
+                                              (store.steamRunning && !store.steamHasArrack))
+                            }
                             GameActions(store: store, game: game, report: report)
                             if game.isStandalone {
                                 Button("Remove from list…", role: .destructive) { confirmRemoval = true }
@@ -202,11 +217,15 @@ struct GameDetail: View {
                         }
                         if game.sizeBytes > 0 { Text(ByteCountFormatter.string(fromByteCount: game.sizeBytes, countStyle: .file)) }
                         Spacer()
-                        Button("Create report", action: report)
+                        if activity.advice == nil { Button("Create report", action: report) }
                     }.foregroundStyle(ArrackTheme.textSecondary)
                 }.padding(24)
             }
         }
+        .alert("Try launching an unsupported game?", isPresented: $confirmLaunch) {
+            Button("Cancel", role: .cancel) {}
+            Button("Try launch") { Task { await store.launchGame(game) } }
+        } message: { Text(game.reason) }
         .alert("Remove \(game.name) from the list?", isPresented: $confirmRemoval) {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { store.removeStandaloneGame(game) }

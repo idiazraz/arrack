@@ -11,7 +11,7 @@ enum GameActivity: Equatable {
         }
     }
 
-    static func read(log: String, freshFrames: Bool, recentStart: Bool) -> Self {
+    static func read(log: String, freshFrames: Bool, recentStart: Bool, pending: Bool = false) -> Self {
         let text = log.lowercased()
         let crash = text.contains("unhandled exception") || text.contains("unhandled page fault")
             || text.contains("fatal error")
@@ -23,7 +23,8 @@ enum GameActivity: Equatable {
         if freshFrames { return .running }
         if crash { return .crashed }
         if text.contains("the game didn't start") { return .failed }
-        return recentStart && text.contains("steam.exe: game started") ? .running : .idle
+        if text.contains("steam.exe: game started") { return recentStart ? .running : .idle }
+        return pending ? .launching : .idle
     }
 }
 
@@ -77,11 +78,11 @@ actor SessionReader {
         let since = request ?? .distantPast
         let started = (modified ?? .distantPast) >= since
         let fresh = (frames ?? .distantPast) >= max(since, Date().addingTimeInterval(-5))
-        let state = GameActivity.read(log: started ? log : "", freshFrames: fresh && fps != nil,
-                                      recentStart: (modified ?? .distantPast).timeIntervalSinceNow > -15)
-        if let request, state == .idle, !started, request.timeIntervalSinceNow > -30 {
-            return (.launching, fps)
-        }
+        let state = GameActivity.read(
+            log: started ? log : "", freshFrames: fresh && fps != nil,
+            recentStart: (modified ?? .distantPast).timeIntervalSinceNow > -15,
+            pending: since.timeIntervalSinceNow > -30
+        )
         return (state, fps)
     }
 }

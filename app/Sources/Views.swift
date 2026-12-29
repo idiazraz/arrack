@@ -19,8 +19,8 @@ struct MainView: View {
                     set: { if let value = $0 { selection = value } }
                 )) {
                     Section("Games") {
-                        destination(.library).badge(store.steamGames.count)
-                        destination(.standalone).badge(store.standaloneGames.count)
+                        destination(.library, count: store.steamGames.count)
+                        destination(.standalone, count: store.standaloneGames.count)
                     }
                     Section("Tools") {
                         destination(.prefixes)
@@ -87,8 +87,9 @@ struct MainView: View {
         .task { await store.refreshAll() }
     }
 
-    private func destination(_ section: AppSection) -> some View {
+    private func destination(_ section: AppSection, count: Int = 0) -> some View {
         Label(section.rawValue, systemImage: section.icon)
+            .badge(count)
             .foregroundStyle(section == selection ? ArrackTheme.amberBright : ArrackTheme.textPrimary)
             .fontWeight(section == selection ? .semibold : .regular)
             .tag(section)
