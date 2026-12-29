@@ -1,0 +1,47 @@
+#!/bin/bash
+# The Mac half of DXMT (winemetal.so), which turns a game's shaders into Metal. Used by bin/build-dx12.
+#   bin/build-dxmt-mac <patched DXMT source> <output file>
+# Fetches LLVM 15.0.7 the first time: a 700 MB download, 190 MB kept.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+[ $# = 2 ] || { echo "usage: bin/build-dxmt-mac <DXMT source> <output file>" >&2; exit 2; }
+src=$(cd "$1" && pwd) out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+llvm=$root/deps/llvm-15.0.7 wine=$root/engine/run/lib/wine/x86_64-unix
+
+if [ ! -d "$llvm" ]; then
+    f=$root/deps/llvm-15.0.7.tar.xz
+    [ -f "$f" ] || { curl -fL --retry 3 -o "$f.part" "https://github.com/llvm/llvm-project/releases/download/llvmorg-15.0.7/clang%2Bllvm-15.0.7-x86_64-apple-darwin21.0.tar.xz"; mv "$f.part" "$f"; }
+    echo "d16b6d536364c5bec6583d12dd7e6cf841b9f508c4430d9ee886726bd9983f1c  $f" | shasum -a 256 -c - >/dev/null || { echo "checksum mismatch: $f" >&2; exit 1; }
+    rm -rf "$llvm.part"; mkdir "$llvm.part"
+    tar xf "$f" -C "$llvm.part" --strip-components 1 '*/include/llvm' '*/include/llvm-c' '*/lib/libLLVM*.a'
+    mv "$llvm.part" "$llvm"; rm -f "$f"
+fi
+
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# DXMT's helper shaders need Apple's Metal compiler, which only comes with Xcode: take the compiled ones from its release.
+python3 - "$root/engine/dxmt/x86_64-unix/winemetal.so" "$tmp" <<'P'
+import re, struct, sys
+b = open(sys.argv[1], 'rb').read()
+at = [m.start() for m in re.finditer(re.escape(struct.pack('<3I', 0x0B17C0DE, 0, 20)), b)]
+names = ['msad', 'samplepos', 'tessellation'] # in the order of src/airconv/meson.build
+if len(at) != len(names): sys.exit('unexpected helper shaders in ' + sys.argv[1])
+for i, name in zip(at, names):
+    size = (20 + struct.unpack('<I', b[i + 12:i + 16])[0] + 15) & ~15
+    open(f'{sys.argv[2]}/air_{name}.h', 'w').write(f"unsigned char air_{name}[] = {{{','.join(map(str, b[i:i + size]))}}};\nunsigned int air_{name}_len = {size};\n")
+P
+
+cd "$src"
+inc="-Iinclude -Ilibs -Iinclude/native/windows -Iinclude/native/directx -Isrc/airconv -I$tmp -isystem $llvm/include"
+c="-arch x86_64 -mmacosx-version-min=15.0 -O3 -DNDEBUG -w -fblocks -DDXMT_PAGE_SIZE=4096 $inc"
+export tmp c cxx="-std=c++20 -fno-exceptions -funwind-tables -fno-rtti -D_FILE_OFFSET_BITS=64 -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS"
+{ find src/airconv -name '*.cpp' ! -name airconv_cli.cpp ! -path '*/darwin/*'; ls libs/DXBCParser/*.cpp src/winemetal/unix/{winemetal_unix,cache}.c; } |
+    xargs -P 8 -n 1 bash -c 'o=$tmp/$(echo "$0" | tr / _).o
+        case "$0" in *.c) clang $c -ObjC -c "$0" -o "$o" ;; libs/*) clang++ $c $cxx -fexceptions -frtti -c "$0" -o "$o" ;; *) clang++ $c $cxx -c "$0" -o "$o" ;; esac'
+libs=$(sed -n '/^llvm_deps/,/^\]/p' src/airconv/meson.build | grep -o '\-lLLVM[A-Za-z]*')
+clang++ -arch x86_64 -mmacosx-version-min=15.0 -dynamiclib -o "$tmp/winemetal.so" $(ls "$tmp"/*.o) -L"$llvm/lib" $libs -lm -lz -lcurses -lxml2 -lsqlite3 \
+    "$wine/winemac.so" "$wine/ntdll.so" -framework MetalFX $(printf -- '-weak_framework %s ' CoreFoundation Metal Foundation CoreGraphics QuartzCore ColorSync Cocoa) \
+    -Wl,-install_name,@rpath/winemetal.so -Wl,-rpath,@loader_path/ -Wl,-rpath,@loader_path/../../ -Wl,-dead_strip
+strip -x "$tmp/winemetal.so"
+install_name_tool -change winemac.so @rpath/winemac.so -change ntdll.so @rpath/ntdll.so "$tmp/winemetal.so" 2>/dev/null
+codesign -fs - "$tmp/winemetal.so" 2>/dev/null
+cp "$tmp/winemetal.so" "$out.new"; mv -f "$out.new" "$out"

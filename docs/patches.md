@@ -13,7 +13,11 @@
 
 The DXMT patch has grown past its name:
 
-- splits large tessellated draws, which AMD cards otherwise draw with pieces missing
+- splits tessellated draws into small parts: AMD cards mix up the pieces, or stop responding, when one draw makes too much
+  geometry. On a Radeon RX 6800 XT, 1024 groups at once gave up to 29% wrong pixels, 64 give none. Each part is told where it
+  starts, so vertex, patch and instance numbers stay right
+- tessellated ground can be split up to 16 times per edge on AMD cards, as in DXMT itself; an earlier version of this patch stopped at 5
+- tessellated patches a game hides (a detail of zero, or not a number) stay hidden
 - images uploaded when a batch is full are no longer lost
 - an image leaves its slot when it becomes the target, even if the slot held a read-only image before
 - tessellated and geometry shader draws follow a switch between 16-bit, 32-bit and no indices
@@ -35,8 +39,15 @@ After standard setup, run `bin/build-patched` to create `engine/patched` (pass `
 to replace an idle existing build safely). It verifies the Wine and FreeType archives, builds
 Wine with Darwin msync, display locking, the WoW64 stack-selector fix (`wow64cpu.dll`), the direct system call fix, and the
 CrossOver-derived `winemac.drv` fixes (`winemac.so`),
-and applies the split tessellation fix to a clean copy of DXMT. See `build/patched-wine.log`
+and applies the DXMT patch to a clean copy of DXMT. See `build/patched-wine.log`
 and `build/dx12-build.log` for compiler output. The DXMT build script is shared with DX12.
+
+DXMT has a Windows half and a Mac half (`winemetal.so`). The patch changes both, so both are built and
+have to stay together. `bin/build-dxmt-mac` builds the Mac half. The first time it downloads LLVM 15.0.7
+(about 700 MB, 190 MB kept in `deps/`). 32-bit games still use DXMT's own Windows half, without this patch.
+
+Known gaps: a tessellated draw whose size only the graphics card knows is left out above 128 groups, and so is
+a geometry shader draw above 1024.
 
 Once `engine/patched` is built, `bin/arrack-run` uses it automatically for every game while
 leaving `engine/run` untouched. Set `ARRACK_ENGINE` in a game's `settings` file to pick

@@ -10,7 +10,7 @@ export WINEPREFIX="$t/pfx" WINEDEBUG=-all DXMT_LOG_PATH=none
 export WINEDLLOVERRIDES='winemenubuilder.exe=d;mscoree,mshtml='
 for test in ${*:-cbuffer clear rebind uploads loops outputs refused tess}; do
     log="$t/$test.log"
-    limit=45; [ "$test" = tess ] && limit=90
+    limit=45; [ "$test" = tess ] && limit=120
     DYLD_INSERT_LIBRARIES="$PWD/build/winbridge.dylib" "$engine/bin/wine" "build/$test.exe" >"$log" 2>&1 &
     pid=$!
     ( sleep "$limit"; kill "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &

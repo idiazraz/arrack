@@ -33,7 +33,7 @@ for p in $patches; do
     if [ "$dx12" = true ]; then git -C "$src" apply "$file"
     else (cd "$src" && patch -p1 -F0 -f < "$file"); fi
 done
-# The Mac half comes from DXMT's release, so leave it out.
+# bin/build-dxmt-mac builds the Mac half, so leave it out here.
 sed -i '' "s/^  subdir('unix')/  #&/" "$src/src/winemetal/meson.build"; sed -i '' "s/^  subdir('darwin')/  #&/" "$src/src/airconv/meson.build"
 
 # Stand-ins, so this needs neither Wine's source nor all of Xcode: DXMT's compiled Metal shaders are taken from its release,
@@ -71,12 +71,14 @@ if [ "$dx12" = false ]; then
         "$kit/bin/winebuild" --builtin "$file"
         cp "$file" "$work/run/lib/wine/x86_64-windows/"
     done
+    bin/build-dxmt-mac "$src" "$work/run/lib/wine/x86_64-unix/winemetal.so"
     exit 0
 fi
 make -s build/winbridge-dx12.dylib
 
 rm -rf engine/dx12.part; cp -cR engine/run engine/dx12.part
 for d in $dlls; do cp "$src/build/src/$d/$d.dll" build/; "$kit/bin/winebuild" --builtin build/$d.dll; mv -f build/$d.dll engine/dx12.part/lib/wine/x86_64-windows/; done
+bin/build-dxmt-mac "$src" engine/dx12.part/lib/wine/x86_64-unix/winemetal.so
 cp build/winbridge-dx12.dylib engine/dx12.part/lib/winbridge.dylib.new; mv -f engine/dx12.part/lib/winbridge.dylib.new engine/dx12.part/lib/winbridge.dylib
 rm -rf engine/dx12; mv engine/dx12.part engine/dx12
 echo "==> engine/dx12 ready, see docs/dx12.md"
