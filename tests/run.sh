@@ -65,7 +65,7 @@ if [ "$(readlink "$pfx620/drive_c/users/steamuser")" != "$wineuser" ] ||
     bad=$((bad+1)); echo "FAIL cloud symlinks missing or wrong"
 fi
 # Recreate missing bridge so subsequent arrack-run calls work
-echo "winbridge" > "$ARRACK_ENGINE/lib/winbridge.dylib"
+clang -arch x86_64 -dynamiclib -x c -o "$ARRACK_ENGINE/lib/winbridge.dylib" /dev/null
 # Pre-populated Steam Cloud directory before first launch must merge without overwriting or failing
 mkdir -p "$ARRACK_HOME/compatdata/622/pfx/drive_c/users/steamuser/Local Settings/Application Data/Game"
 printf 'cloud-data' > "$ARRACK_HOME/compatdata/622/pfx/drive_c/users/steamuser/Local Settings/Application Data/Game/save.bin"
