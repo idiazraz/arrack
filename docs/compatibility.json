@@ -42,11 +42,11 @@
       "appid": 240,
       "name": "Counter-Strike: Source",
       "buildid": "27426680",
-      "status": "launched",
-      "verification": "startup",
+      "status": "menu",
+      "verification": "menu",
       "engine": "patched",
       "graphics_api": "unknown",
-      "arrack_commit": "0a099cb",
+      "arrack_commit": "ca83dd4",
       "tested_at": "2026-12-29",
       "uptime_s": 25.4,
       "fps_samples": 0,
@@ -69,7 +69,7 @@
       "shutdown": "still_running",
       "clean_exit": false,
       "error_highlights": [],
-      "notes": "Windows fallback launched cstrike_win64.exe via Steam on patched and stayed alive for 25s with 0 GPU resets, but no macOS window appeared for visual capture and WM_CLOSE left the process open (stopped with SIGTERM). Rendering and gameplay unverified."
+      "notes": "The main menu renders. The missing window in the earlier check was a measuring mistake. Matches and multiplayer untested."
     },
     {
       "appid": 550,
@@ -109,7 +109,7 @@
       "verification": "menu",
       "engine": "patched",
       "graphics_api": "DX9 (WineD3D)",
-      "arrack_commit": "0a099cb",
+      "arrack_commit": "2d649c1",
       "tested_at": "2026-12-29",
       "uptime_s": 25.6,
       "fps_samples": 0,
@@ -128,11 +128,11 @@
       "mic_guard_triggered": true,
       "anti_cheat": [],
       "gpu_resets_delta": 0,
-      "exit_code": 100,
+      "exit_code": null,
       "shutdown": "exited",
       "clean_exit": false,
       "error_highlights": [],
-      "notes": "Windows fallback rendered the 3D DX9 main menu cleanly in fullscreen and 1280x720 windowed. Starting single-player (sp_a1_intro1) exited with code 100 right after RememberIPAddressForLobby. Microphone guard active. 0 GPU resets."
+      "notes": "Started a new single-player game through Steam Play with the built-in profile (reports an NVIDIA card). The first room rendered with subtitles, where it used to exit with code 100. Player input, later maps and co-op untested."
     },
     {
       "appid": 24240,
@@ -175,7 +175,7 @@
       "verification": "startup",
       "engine": "patched",
       "graphics_api": "DX11 (DXMT)",
-      "arrack_commit": "0a099cb",
+      "arrack_commit": "2d649c1",
       "tested_at": "2026-12-29",
       "uptime_s": 25.4,
       "fps_samples": 0,
@@ -198,7 +198,7 @@
       "shutdown": "window_close",
       "clean_exit": true,
       "error_highlights": [],
-      "notes": "SniperV2Launcher.exe rendered cleanly and synced 5/5 Steam Cloud files (0 deletions), but clicking Play started SniperEliteV2.exe which exited immediately with code 0 before rendering any frames. 0 GPU resets."
+      "notes": "The launcher renders and Steam's startup check is now answered, but the copy protection wrapper then exits on purpose before the game starts. Proton needs special handling of Valve's own steamclient.dll for this game, which Arrack doesn't have."
     },
     {
       "appid": 233720,
@@ -293,18 +293,18 @@
       "appid": 287700,
       "name": "METAL GEAR SOLID V: THE PHANTOM PAIN",
       "buildid": "24176213",
-      "status": "blocked",
-      "verification": "startup",
+      "status": "menu",
+      "verification": "menu",
       "engine": "patched",
-      "graphics_api": "unknown",
-      "arrack_commit": "fc9a209",
+      "graphics_api": "DX11 (DXMT)",
+      "arrack_commit": "2d649c1",
       "tested_at": "2026-12-29",
       "uptime_s": 40.4,
-      "fps_samples": 0,
-      "avg_fps": null,
-      "min_fps": null,
+      "fps_samples": 201,
+      "avg_fps": 59.6,
+      "min_fps": 40.9,
       "max_fps": null,
-      "worst_frame_ms": null,
+      "worst_frame_ms": 181.3,
       "sound_gaps": 0,
       "cloud_downloaded": 3,
       "cloud_unresolved": 0,
@@ -315,10 +315,10 @@
       "mic_guard_triggered": false,
       "anti_cheat": [],
       "gpu_resets_delta": 0,
-      "exit_code": 1,
-      "clean_exit": true,
+      "exit_code": null,
+      "clean_exit": false,
       "error_highlights": [],
-      "notes": "Popped up 'Failed to load SteamAPI' dialog before reaching lsteamclient (steam.exe connected cleanly; zero missing DLL errors; binary contains Denuvo marker). 3/3 Cloud files downloaded, 0 deletions, 0 GPU resets."
+      "notes": "Reached the title screen through Steam Play, online news included, at about 60 FPS across the startup screens. Needs the added certificate and the direct system call fix. The story save was not loaded and stayed unchanged. Gameplay untested."
     },
     {
       "appid": 292030,
@@ -326,9 +326,9 @@
       "buildid": "26940956",
       "status": "blocked",
       "verification": "startup",
-      "engine": "patched",
-      "graphics_api": "DX12 required",
-      "arrack_commit": "9b36f36",
+      "engine": "dx12",
+      "graphics_api": "DX12",
+      "arrack_commit": "2d649c1",
       "tested_at": "2026-12-29",
       "fps_samples": 0,
       "avg_fps": null,
@@ -341,9 +341,9 @@
       "cloud_unresolved": 0,
       "steamuser_symlink": true,
       "gpu_resets_delta": 0,
-      "exit_code": 0,
-      "clean_exit": true,
-      "notes": "REDlauncher opened. Play started witcher3.exe, which reported that DirectX 12 is required. This build has no DX11 executable. Launcher exited with code 0 despite the error. A separate device test in a cloned prefix passed on dx12 (feature level 11.1, shader model 6.0). Game rendering on dx12 unverified."
+      "exit_code": null,
+      "clean_exit": false,
+      "notes": "On the experimental DX12 engine witcher3.exe opens its window, then crashes reading address 0x60 right after asking for DX12 features DXMT doesn't offer. No game frame was drawn. The patched engine has no DX12. Story saves unchanged."
     },
     {
       "appid": 307780,
@@ -374,7 +374,7 @@
       "exit_code": 0,
       "clean_exit": true,
       "error_highlights": [],
-      "notes": "Scorpion vs Sub-Zero in Practice. Jump verified. 29 gameplay samples at 1280x720 windowed with auto-config off and WINEMSYNC=0. Default sync stalled for 15\u201316 seconds at the menu in both 5K fullscreen and 720p windowed tests. Online untested.",
+      "notes": "Scorpion vs Sub-Zero in Practice. Jump verified. 29 gameplay samples at 1280x720 windowed with auto-config off and WINEMSYNC=0. Default sync stalled for 15–16 seconds at the menu in both 5K fullscreen and 720p windowed tests. Online untested.",
       "cloud_uploaded": 1
     },
     {
@@ -496,7 +496,7 @@
       "anti_cheat": [],
       "gpu_resets_delta": 3,
       "clean_exit": true,
-      "notes": "1920x1080 windowed benchmark averaged ~60 FPS on experimental dx12 build. 3 historical zero-address GPU resets; not re-tested on patched."
+      "notes": "1920x1080 windowed benchmark averaged ~60 FPS on the experimental dx12 build on 2026-12-28, with 3 GPU resets during that work. Relaunched on 2026-12-29: launcher and first in-game screen rendered with no new resets; one shader pair failed to link. Benchmark not repeated."
     },
     {
       "appid": 1057090,
