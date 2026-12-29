@@ -8,6 +8,7 @@
 | `wine-11.23-display-lock.patch` | Wine 11.23 | fixes a deadlock when a game changes displays |
 | `wine-11.23-wow64-ss.patch` | Wine 11.23 | restores the 32-bit stack selector after macOS OpenGL calls (fixes Metal Gear Rising) |
 | `wine-11.23-winemac-crossover.patch` | Wine 11.23 | uncaptures fullscreen displays for macOS permission dialogs and adds prefix-scoped external quit (adapted from CrossOver 26.2.0, LGPL-2.1-or-later) |
+| `wine-11.23-capture-one-display.patch` | Wine 11.23 | a game that changes the resolution takes over only its own screen, so other monitors stay on |
 | `wine-11.23-direct-syscall.patch` | Wine 11.23 | restores the thread register after a game makes a Windows system call directly (upstream Wine has the same line; gets Metal Gear Solid V to its title screen) |
 
 The DXMT patch has grown past its name:
@@ -16,11 +17,15 @@ The DXMT patch has grown past its name:
 - images uploaded when a batch is full are no longer lost
 - an image leaves its slot when it becomes the target, even if the slot held a read-only image before
 - tessellated and geometry shader draws follow a switch between 16-bit, 32-bit and no indices
+- a new input layout gets its own list of vertex buffers; before, a draw could read the wrong buffer
+- turning depth or stencil on without a pixel shader works; before, those shadow and mask draws were lost
+- empty vertex buffer slots, and offsets past a buffer's end, read as zeros (a safety measure, no game is known to need it)
 - `ClearView` stays inside the target; plain `SetConstantBuffers` resets an earlier offset
 - unbound UAV slots are passed on, and runaway shader loops are limited and logged
 - debugging aids: a frame recorder (`DXMT_TRACE_PATH`) and names for render passes (`DXMT_LABEL_PASSES=1`)
 
-The slot and index fixes were found through Madeira, which has its own versions. `tests/rebind.c` checks both.
+The slot and index fixes were found through Madeira, which has its own versions. `tests/rebind.c` checks
+them, along with input layouts, depth-only draws and empty slots.
 
 ## Patched DX11 build
 

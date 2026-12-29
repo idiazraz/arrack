@@ -219,6 +219,12 @@ for f in steam.exe steamclient.dll steamclient64.dll; do put "$engine/lib/winste
 # Set last: macOS strips DYLD_* from anything started through a system tool.
 cd "${ARRACK_CWD:-$(dirname "$exe")}"
 export DYLD_INSERT_LIBRARIES="$bridge${DYLD_INSERT_LIBRARIES:+:$DYLD_INSERT_LIBRARIES}"
+# That includes Steam's overlay, which only works when it is loaded from the start. ARRACK_OVERLAY=0 leaves it out.
+overlay=$STEAM_COMPAT_CLIENT_INSTALL_PATH/gameoverlayrenderer.dylib
+if [ "$standalone" != 1 ] && [ -z "${ARRACK_SETUP:-}" ] && [ "${ARRACK_OVERLAY:-1}" != 0 ] && [ -f "$overlay" ]; then
+    export SteamOverlayGameId="${SteamOverlayGameId:-$appid}"
+    case ":$DYLD_INSERT_LIBRARIES:" in *"/gameoverlayrenderer.dylib:"*) ;; *) DYLD_INSERT_LIBRARIES+=":$overlay" ;; esac
+fi
 if [ "$standalone" = 1 ]; then
     exec "$wine" "$exe" "$@"
 fi

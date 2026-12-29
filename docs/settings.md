@@ -11,6 +11,8 @@ Each game has a folder, `steamapps/compatdata/<appid>/`, inside your Steam folde
 | `WINEMSYNC=0` | turns off fast sync (needs the msync patch to matter) |
 | `ARRACK_ENGINE=/path/to/engine` | picks a specific engine (for example `engine/run` or `engine/dx12`) instead of the automatic default |
 | `ARRACK_ARGS=-windowed -novid` | adds launch options to the end of the game's command, split at spaces (no quoting); replaces any from the built-in profile |
+| `ARRACK_OVERLAY=0` | starts the game without the Steam overlay |
+| `ARRACK_FOLLOW_SOUND=0` | keeps sound on the output it started on, instead of moving when you pick another one on the Mac |
 | `ARRACK_DISABLE_MIC=1` | always blocks Wine audio input (voice chat unavailable); `=0` allows the macOS prompt |
 
 By default (unset), the updated window adapter (`winbridge.dylib`) checks macOS Microphone
