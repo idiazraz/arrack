@@ -3,8 +3,8 @@ import SwiftUI
 
 enum AppSection: String, CaseIterable, Identifiable {
     case library = "Library"
-    case standalone = "Standalone .exe"
-    case prefixes = "Wine Prefixes"
+    case standalone = "Standalone"
+    case prefixes = "Saves & Files"
     case diagnostics = "Reports & Logs"
     case setup = "Setup & Repair"
 
@@ -38,24 +38,37 @@ enum CompatStatus: String, Codable {
     var label: String {
         switch self {
         case .playable: return "Playable"
-        case .playableWithIssues: return "Playable (Notes)"
-        case .menuOnly: return "Menu Only"
-        case .rendered: return "Rendered"
+        case .playableWithIssues: return "Playable with issues"
+        case .menuOnly: return "Menu reached"
+        case .rendered: return "Picture only"
         case .experimental: return "Experimental"
-        case .launched: return "Launched"
-        case .blocked: return "Blocked"
+        case .launched: return "Launch only"
+        case .blocked: return "Unsupported"
         case .untested: return "Untested"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .playable: return "checkmark.circle.fill"
+        case .playableWithIssues: return "exclamationmark.circle"
+        case .menuOnly: return "list.bullet.rectangle"
+        case .rendered: return "display"
+        case .experimental: return "flask"
+        case .launched: return "power"
+        case .blocked: return "xmark.octagon.fill"
+        case .untested: return "questionmark.circle"
         }
     }
 
     var color: Color {
         switch self {
         case .playable: return Color(red: 0.24, green: 0.80, blue: 0.50)
-        case .playableWithIssues: return Color(red: 0.48, green: 0.82, blue: 0.36)
-        case .menuOnly, .rendered: return Color(red: 0.96, green: 0.68, blue: 0.22)
+        case .playableWithIssues: return Color(red: 0.63, green: 0.82, blue: 0.98)
+        case .menuOnly, .rendered: return Color(red: 0.74, green: 0.70, blue: 1.00)
         case .experimental, .launched: return Color(red: 0.60, green: 0.74, blue: 0.86)
-        case .blocked: return Color(red: 0.92, green: 0.34, blue: 0.32)
-        case .untested: return Color(white: 0.55)
+        case .blocked: return Color(red: 1.0, green: 0.51, blue: 0.49)
+        case .untested: return Color(white: 0.73)
         }
     }
 }
@@ -149,10 +162,10 @@ enum EngineChoice: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .auto: return "Automatic (Default)"
-        case .patched: return "Patched (DX11 + Audio/Cloud Fixes)"
-        case .run: return "Base (engine/run)"
-        case .dx12: return "Experimental DirectX 12 (engine/dx12)"
+        case .auto: return "Automatic"
+        case .patched: return "DirectX 11 with audio and cloud fixes"
+        case .run: return "Base engine"
+        case .dx12: return "DirectX 12 (experimental)"
         }
     }
 }
@@ -165,9 +178,9 @@ enum MicPolicy: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .safeGuard: return "Safe Default (skip if ungranted)"
-        case .disable: return "Always Disable Mic"
-        case .allowPrompt: return "Allow macOS Mic Prompt"
+        case .safeGuard: return "Only if already allowed"
+        case .disable: return "Off"
+        case .allowPrompt: return "Ask for permission"
         }
     }
 }
@@ -184,6 +197,11 @@ struct GameSettings: Equatable {
     var micPolicy: MicPolicy = .safeGuard
     var disableProfile: Bool = false
     var extraLines: [String] = []
+
+    var validCap: Bool {
+        let cap = fpsCap.trimmingCharacters(in: .whitespaces)
+        return cap.isEmpty || (Int(cap) ?? 0) >= 10
+    }
 
     static func load(from path: String, arrackRoot: String) -> GameSettings {
         var s = GameSettings()
@@ -277,17 +295,17 @@ struct SetupCheckItem: Identifiable {
 }
 
 enum ArrackTheme {
-    static let obsidianBg = Color(red: 0.025, green: 0.025, blue: 0.032)
+    static let obsidianBg = Color(red: 0.055, green: 0.058, blue: 0.070)
     static let sidebarBg = Color(red: 0.042, green: 0.042, blue: 0.050)
-    static let cardBg = Color(red: 0.075, green: 0.075, blue: 0.088)
-    static let cardHover = Color(red: 0.10, green: 0.10, blue: 0.118)
+    static let cardBg = Color(red: 0.108, green: 0.112, blue: 0.130)
+    static let cardHover = Color(red: 0.153, green: 0.161, blue: 0.19)
     static let hairline = Color.white.opacity(0.085)
     static let amberBright = Color(red: 1.00, green: 0.75, blue: 0.33)
     static let amberCore = Color(red: 0.92, green: 0.52, blue: 0.10)
     static let amberDeep = Color(red: 0.72, green: 0.34, blue: 0.06)
     static let chromeCool = Color(red: 0.68, green: 0.79, blue: 0.88)
     static let textPrimary = Color(red: 0.965, green: 0.955, blue: 0.94)
-    static let textSecondary = Color(white: 0.62)
+    static let textSecondary = Color(white: 0.74)
 
     static let amberGradient = LinearGradient(
         colors: [amberBright, amberCore],

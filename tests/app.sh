@@ -1,8 +1,8 @@
 #!/bin/bash
-# Unit tests for Phase 3 helpers: profiles, privacy-redacted crash reports, standalone launch, and ARRACK_HUD.
+# Launcher and helper tests with isolated Steam, settings and engine fixtures.
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
-t=$(mktemp -d)
+t=$(mktemp -d) || exit 1
 trap 'rm -rf "$t"' EXIT
 
 n=0; bad=0
@@ -101,6 +101,53 @@ has "standalone unsets SteamAppId" "$out" "app=UNSET"
 has "ARRACK_HUD enables MTL_HUD_ENABLED" "$out" "hud=1"
 has "standalone passes exe directly" "$out" "arg=$g"
 lacks "standalone skips steam.exe" "$out" 'steam.exe'
+
+# 5. Compile the launcher logic without its GUI entry point. All paths below are temporary.
+home="$t/launcher"
+steam="$home/Library/Application Support/Steam"
+art="$steam/appcache/librarycache"
+compat="$steam/steamapps/compatdata/1"
+mkdir -p "$art/1/hash" "$compat/settings" || exit 1
+for id in 1 2 3 4; do
+    printf '"appid" "%s"\n"name" "Game%s"\n' "$id" "$id" > "$steam/steamapps/appmanifest_$id.acf"
+done
+cat > "$home/compatibility.json" <<'JSON'
+{"games":[
+    {"appid":1,"name":"Game1","status":"playable_with_issues"},
+    {"appid":2,"name":"Game2","status":"menu"},
+    {"appid":3,"name":"Game3","status":"blocked"}
+]}
+JSON
+# ImageIO detects the file format from the data. Use the local app image as a valid fallback.
+echo corrupt > "$art/1/library_header.jpg"
+cp "$here/app/Resources/hero.png" "$art/1/hash/header.jpg"
+cp "$here/app/Resources/hero.png" "$art/2_header.jpg"
+echo keep > "$compat/settings/sentinel"
+echo 'steam.exe: game finished, exit code 3221225477' > "$compat/arrack.log"
+printf '1 58.5 20 0\n2 nan 20 0\n' > "$compat/arrack-fps.log"
+
+swiftc -target x86_64-apple-macosx15.0 -parse-as-library -o "$t/launcher-probe" \
+    "$here"/app/Sources/{Models,Artwork,ArrackBackend,PerformanceOverlay,GameActivity}.swift \
+    "$here/tests/launcher.swift" || exit 1
+out=$(HOME="$home" CFFIXED_USER_HOME="$home" "$t/launcher-probe" "$home") || exit 1
+has "playable with limitations" "$out" "Game1: Playable with issues, playable=true"
+has "menu is not gameplay" "$out" "Game2: Menu reached, playable=false"
+has "blocked game" "$out" "Game3: Unsupported, playable=false"
+has "missing test record" "$out" "Game4: Untested, playable=false"
+has "corrupt cover falls back to nested header" "$out" "card 1: image"
+has "legacy Steam artwork" "$out" "card 2: image"
+has "missing artwork uses initials" "$out" "card 3: initials"
+has "blank frame limit" "$out" "limit []: true"
+has "below minimum frame limit" "$out" "limit [9]: false"
+has "minimum frame limit" "$out" "limit [10]: true"
+has "fractional frame limit" "$out" "limit [60.5]: false"
+has "settings error is reported" "$out" "reset failed, no success banner=true"
+[ -f "$compat/settings/sentinel" ] && ok || fail "reset preserves directory" "sentinel missing"
+has "waiting for game startup" "$out" "pending=true"
+has "frames confirm game startup" "$out" "active=true"
+has "crash detected despite fresh FPS log" "$out" "crash beats fresh frames=true"
+has "crashed session offers advice" "$out" "crash advice=true"
+has "ignore invalid last frame" "$out" "last sample=58.5"
 
 echo "$((n-bad))/$n checks passed"
 [ "$bad" = 0 ]
