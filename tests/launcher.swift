@@ -39,14 +39,36 @@ struct LauncherProbe {
             print("reset failed, no success banner=\(store.statusBanner == nil)")
         }
         let log = GameLog.tail(game.logPath, limit: 1024)
-        let exitState = GameActivity.read(log: log, freshFrames: true, recentStart: true)
+        let exitState = GameActivity.read(log: log, freshFrames: true, open: true)
         print("crash beats fresh frames=\(exitState == .crashed)")
-        let pending = GameActivity.read(log: "Preparing", freshFrames: false, recentStart: true, pending: true)
-        let active = GameActivity.read(log: "Preparing", freshFrames: true, recentStart: true, pending: true)
+        let pending = GameActivity.read(log: "Preparing", freshFrames: false, open: false, pending: true)
+        let active = GameActivity.read(log: "Preparing", freshFrames: true, open: true, pending: true)
         print("pending=\(pending == .launching), active=\(active == .running)")
 
         let reader = SessionReader()
         let (state, fps) = await reader.snapshot(for: game, since: nil)
         print("crash advice=\(state == .crashed && state.advice != nil), last sample=\(fps ?? -1)")
+
+        // Hold the lock the way Wine does, from another process: a process never sees its own.
+        let prefix = "\(CommandLine.arguments[1])/prefix", locks = "\(CommandLine.arguments[1])/locks"
+        try! FileManager.default.createDirectory(atPath: prefix, withIntermediateDirectories: true)
+        var info = stat()
+        stat(prefix, &info)
+        let server = String(format: "%@/server-%lx-%lx", locks, Int(info.st_dev), Int(info.st_ino))
+        try! FileManager.default.createDirectory(atPath: server, withIntermediateDirectories: true)
+        print("no lock=\(WinePrefix.isOpen(prefix, locks: locks))")
+        let holder = Process(), ready = Pipe()
+        holder.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        holder.arguments = ["-MFcntl", "-e", """
+            open F, ">", $ARGV[0] or die; $l = pack("qqiss", 0, 1, 0, F_WRLCK, 0); fcntl(F, F_SETLK, $l) or die;
+            $| = 1; print "locked"; sleep 20
+            """, server + "/lock"]
+        holder.standardOutput = ready
+        try! holder.run()
+        _ = ready.fileHandleForReading.availableData
+        print("held lock=\(WinePrefix.isOpen(prefix, locks: locks))")
+        holder.terminate()
+        holder.waitUntilExit()
+        print("released lock=\(WinePrefix.isOpen(prefix, locks: locks))")
     }
 }

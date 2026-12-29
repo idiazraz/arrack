@@ -10,7 +10,7 @@ struct GameSession<Content: View>: View {
     var body: some View {
         let request = store.launchRequests[game.id]
         let standalone = store.standaloneActivity[game.id]
-        content(standalone ?? activity, lastFPS)
+        content(activity == .running ? .running : standalone ?? activity, lastFPS)
             .task(id: request) {
                 let reader = SessionReader()
                 repeat {
@@ -33,8 +33,8 @@ struct StatusLabel: View {
             switch activity {
             case .launching: Label("Launching…", systemImage: "clock")
             case .running: Label("Running", systemImage: "play.circle.fill").foregroundStyle(CompatStatus.playable.color)
-            case .failed: Label("Run failed", systemImage: "exclamationmark.triangle").foregroundStyle(CompatStatus.blocked.color)
-            case .crashed: Label("Crashed", systemImage: "exclamationmark.octagon").foregroundStyle(CompatStatus.blocked.color)
+            case .failed: Label("Last run had an error", systemImage: "exclamationmark.triangle").foregroundStyle(ArrackTheme.textSecondary)
+            case .crashed: Label("Last run crashed", systemImage: "exclamationmark.octagon").foregroundStyle(CompatStatus.blocked.color)
             case .idle: Label(game.status.label, systemImage: game.status.symbol).foregroundStyle(game.status.color)
             }
         }.font(.callout.weight(.medium))

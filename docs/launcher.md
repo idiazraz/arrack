@@ -12,7 +12,7 @@ Choose **Play** on a game card, or open the artwork or title for details. The ga
 
 - **Compatibility** comes from [Arrack’s test results](compatibility.json). The Playable filter includes games with known issues. Reaching a menu, displaying a picture or starting a launcher does not establish gameplay. Untested games have no recorded result. Unsupported games explain the blocker and require confirmation under **More** to try a launch.
 - **Anti-cheat warnings** open in game details before launch. Anti-cheat may prevent a game from starting or connecting online. Arrack never bypasses it.
-- **Game activity** uses recent start and exit messages in `arrack.log` and fresh frame data in `arrack-fps.log`. A Steam game that stops writing data may still be running after the label disappears. Check Steam before launching again. A crash or failed run offers advice and a report for that game.
+- **Game activity** shows **Running** for as long as Wine is open in the game’s Windows folder, including loading screens. Cards keep the compatibility result after a game closes. If the last run crashed or ended with an error, the game page says so and offers a report. Exit code 1 alone isn’t treated as an error because many games return it after a normal session.
 - **Standalone** lets you add a Windows `.exe` with the plus button. Arrack uses `bin/arrack-run --standalone` and a separate Windows folder under `~/Library/Application Support/Arrack/compatdata/`. Removing an entry keeps its files and saves.
 
 ## Settings and frame rate

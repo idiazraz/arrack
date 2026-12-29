@@ -187,7 +187,8 @@ struct GameCard: View {
                             Text(game.name).font(.headline).lineLimit(2, reservesSpace: !list)
                                 .multilineTextAlignment(.leading)
                             HStack {
-                                StatusLabel(game: game, activity: activity)
+                                // How the last run ended belongs in the details, not in place of the test result.
+                                StatusLabel(game: game, activity: activity.advice == nil ? activity : .idle)
                                 if !game.antiCheatWarnings.isEmpty {
                                     Image(systemName: "exclamationmark.shield.fill")
                                         .accessibilityLabel("Anti-cheat detected")
@@ -199,7 +200,7 @@ struct GameCard: View {
                         Text(ByteCountFormatter.string(fromByteCount: game.sizeBytes, countStyle: .file))
                             .foregroundStyle(ArrackTheme.textSecondary)
                     }
-                    if game.status == .blocked || !game.antiCheatWarnings.isEmpty || activity.advice != nil {
+                    if game.status == .blocked || !game.antiCheatWarnings.isEmpty {
                         Button("Details", systemImage: "info.circle", action: open)
                             .labelStyle(.iconOnly).accessibilityLabel("Review \(game.name)")
                     } else {

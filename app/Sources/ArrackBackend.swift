@@ -366,7 +366,7 @@ final class ArrackStore: ObservableObject {
         }
         proc.terminationHandler = { [weak self] process in
             let result: GameActivity = process.terminationReason == .uncaughtSignal
-                ? .crashed : (process.terminationStatus == 0 ? .idle : .failed)
+                ? .crashed : .ended(code: UInt32(process.terminationStatus))
             Task { @MainActor in self?.standaloneActivity[game.id] = result }
         }
         do {

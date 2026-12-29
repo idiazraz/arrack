@@ -5,26 +5,48 @@ enum GameActivity: Equatable {
 
     var advice: String? {
         switch self {
-        case .crashed: return "The last run crashed. Check the report for graphics or sound errors before trying again."
-        case .failed: return "The last run ended with an error. Check the report and verify the game files."
+        case .crashed: return "Create a report to look for graphics or sound errors."
+        case .failed: return "If the game didn’t work, create a report or verify the game files."
         default: return nil
         }
     }
 
-    static func read(log: String, freshFrames: Bool, recentStart: Bool, pending: Bool = false) -> Self {
+    // How a finished run ended. Many games exit with code 1 after a normal session, so that code alone says nothing.
+    static func ended(code: UInt32, crash: Bool = false) -> Self {
+        if code == 0 { return .idle }
+        if crash || code == 0xc0000005 { return .crashed }
+        return code == 1 ? .idle : .failed
+    }
+
+    // `open` means Wine is still running in the game's Windows folder.
+    static func read(log: String, freshFrames: Bool, open: Bool, pending: Bool = false) -> Self {
         let text = log.lowercased()
         let crash = text.contains("unhandled exception") || text.contains("unhandled page fault")
             || text.contains("fatal error")
         if let end = text.range(of: "game finished, exit code ", options: .backwards),
            let code = UInt32(text[end.upperBound...].prefix(while: \.isNumber)) {
-            if code == 0 { return .idle }
-            return crash || code == 0xc0000005 ? .crashed : .failed
+            return ended(code: code, crash: crash)
         }
         if freshFrames { return .running }
+        // Loading screens can go minutes without a frame. Before the game starts, Wine may be preparing its folder.
+        if open { return text.contains("steam.exe: game started") ? .running : .launching }
         if crash { return .crashed }
         if text.contains("the game didn't start") { return .failed }
-        if text.contains("steam.exe: game started") { return recentStart ? .running : .idle }
         return pending ? .launching : .idle
+    }
+}
+
+// Wine holds a lock for each Windows folder in use, named after the folder's device and inode.
+enum WinePrefix {
+    static func isOpen(_ path: String, locks: String = "/tmp/.wine-\(getuid())") -> Bool {
+        var info = stat()
+        guard !path.isEmpty, stat(path, &info) == 0 else { return false }
+        let name = "server-\(String(UInt32(bitPattern: info.st_dev), radix: 16))-\(String(info.st_ino, radix: 16))"
+        let file = open("\(locks)/\(name)/lock", O_RDONLY | O_CLOEXEC)
+        guard file >= 0 else { return false }
+        defer { close(file) }
+        var lock = flock(l_start: 0, l_len: 1, l_pid: 0, l_type: Int16(F_WRLCK), l_whence: Int16(SEEK_SET))
+        return fcntl(file, F_GETLK, &lock) == 0 && lock.l_type != Int16(F_UNLCK)
     }
 }
 
@@ -40,6 +62,15 @@ enum GameLog {
             let text = String(decoding: data, as: UTF8.self)
             return end > limit ? String(text.drop(while: { !$0.isNewline }).dropFirst()) : text
         } catch { return "" }
+    }
+
+    // The start message is near the top and the exit message at the end.
+    static func ends(_ path: String, limit: Int) -> String {
+        guard let file = FileHandle(forReadingAtPath: path) else { return "" }
+        defer { try? file.close() }
+        let head = (try? file.read(upToCount: limit)) ?? Data()
+        let text = String(decoding: head, as: UTF8.self)
+        return head.count < limit ? text : text + "\n" + tail(path, limit: UInt64(limit))
     }
 
     static func modified(_ path: String) -> Date? {
@@ -68,7 +99,7 @@ actor SessionReader {
         let modified = GameLog.modified(game.logPath)
         if modified != logDate {
             logDate = modified
-            log = GameLog.tail(game.logPath, limit: 16384)
+            log = GameLog.ends(game.logPath, limit: 16384)
         }
         let frames = GameLog.modified(game.fpsLogPath)
         if frames != frameDate {
@@ -76,13 +107,16 @@ actor SessionReader {
             fps = GameLog.samples(GameLog.tail(game.fpsLogPath, limit: 2048)).last?.fps
         }
         let since = request ?? .distantPast
-        let started = (modified ?? .distantPast) >= since
+        let open = WinePrefix.isOpen(game.prefixPath)
+        // Pressing Play on a game that is already open leaves its older log in place.
+        let current = (modified ?? .distantPast) >= since || (open && !log.contains("game finished, exit code "))
         let fresh = (frames ?? .distantPast) >= max(since, Date().addingTimeInterval(-5))
-        let state = GameActivity.read(
-            log: started ? log : "", freshFrames: fresh && fps != nil,
-            recentStart: (modified ?? .distantPast).timeIntervalSinceNow > -15,
-            pending: since.timeIntervalSinceNow > -30
+        var state = GameActivity.read(
+            log: current ? log : "", freshFrames: fresh && fps != nil,
+            open: open, pending: since.timeIntervalSinceNow > -30
         )
+        // Standalone games run without steam.exe, so their logs have no start message.
+        if game.isStandalone && open { state = .running }
         return (state, fps)
     }
 }
