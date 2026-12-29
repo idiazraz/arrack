@@ -84,6 +84,12 @@ struct ArrackLauncherApp: App {
             let out = s.serialize(arrackRoot: "/tmp/arrack")
             let ok = out.contains("WINEMSYNC=0") && out.contains("ARRACK_HUD=1") && out.contains("ARRACK_FPS_CAP=120")
                 && ArrackStore.vdfValue("appid", in: "\"appid\"\t\"307780\"") == "307780"
+                && GameActivity.read(log: "steam.exe: game started", freshFrames: false, recentStart: true) == .running
+                && GameActivity.read(log: "steam.exe: game started", freshFrames: false, recentStart: false) == .idle
+                && GameActivity.read(log: "game finished, exit code 0\r\n", freshFrames: true, recentStart: true) == .idle
+                && GameActivity.read(log: "game finished, exit code 5", freshFrames: false, recentStart: false) == .failed
+                && GameActivity.read(log: "Unhandled page fault", freshFrames: false, recentStart: false) == .crashed
+                && GameLog.samples("bad\n1 nan 5 0\n2 60.4 17.8 1\n").map(\.fps) == [60.4]
             print(ok ? "arrack-app self-test ok" : "arrack-app self-test FAILED")
             exit(ok ? 0 : 1)
         }

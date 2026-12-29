@@ -96,6 +96,8 @@ final class ArrackStore: ObservableObject {
     @Published var availableEngines: [String] = []
     @Published var statusBanner: String? = nil
     @Published var isBusy: Bool = false
+    @Published private(set) var launchRequests: [String: Date] = [:]
+    @Published private(set) var standaloneActivity: [String: GameActivity] = [:]
     @Published var reportText: String = ""
     @Published var gpuCheckText: String = ""
     @Published var cloudCheckOutput: [String: String] = [:]
@@ -272,7 +274,8 @@ final class ArrackStore: ObservableObject {
 
     // MARK: - Actions
 
-    func launchSteamWithArrack(restart: Bool = false, link: String? = nil) async {
+    @discardableResult
+    func launchSteamWithArrack(restart: Bool = false, link: String? = nil) async -> Bool {
         isBusy = true
         defer { isBusy = false }
         var args = ["--open"]
@@ -287,6 +290,7 @@ final class ArrackStore: ObservableObject {
             statusBanner = link != nil ? "Sent launch request to Steam." : "Steam is ready with Arrack."
         }
         await refreshSetupStatus()
+        return res.status == 0
     }
 
     func launchGame(_ game: GameItem) async {
@@ -297,7 +301,10 @@ final class ArrackStore: ObservableObject {
         guard let appid = game.appid else { return }
         trackedFpsLogPath = game.fpsLogPath
         trackedGameName = game.name
-        await launchSteamWithArrack(restart: false, link: "steam://run/\(appid)")
+        launchRequests[game.id] = Date()
+        if !(await launchSteamWithArrack(restart: false, link: "steam://run/\(appid)")) {
+            launchRequests[game.id] = nil
+        }
     }
 
     func stopGame(_ game: GameItem) {
@@ -357,8 +364,14 @@ final class ArrackStore: ObservableObject {
             proc.standardOutput = logHandle
             proc.standardError = logHandle
         }
+        proc.terminationHandler = { [weak self] process in
+            let result: GameActivity = process.terminationReason == .uncaughtSignal
+                ? .crashed : (process.terminationStatus == 0 ? .idle : .failed)
+            Task { @MainActor in self?.standaloneActivity[game.id] = result }
+        }
         do {
             try proc.run()
+            standaloneActivity[game.id] = .running
             statusBanner = "Launched \(game.name) independently."
         } catch {
             statusBanner = "Failed to launch \(game.name): \(error.localizedDescription)"
