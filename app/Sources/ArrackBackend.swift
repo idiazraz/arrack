@@ -119,6 +119,7 @@ final class ArrackStore: ObservableObject {
     @Published var trackedFpsLogPath: String? = nil
     @Published var trackedGameName: String = "No active FPS log"
 
+    var steamProcess = "steam_osx"
     let arrackRoot: String
     let arrackSupportDir: String
     private var profilesMap: [String: ProfilesDB.Profile] = [:]
@@ -243,13 +244,8 @@ final class ArrackStore: ObservableObject {
             .appendingPathComponent("Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx")
         let steamInstalled = fm.isExecutableFile(atPath: steamBin)
         self.steamInstalled = steamInstalled
-        let pgrep = await ShellRunner.run("/usr/bin/pgrep", args: ["-x", "steam_osx"])
-        let pid = pgrep.output.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
+        let (pid, hasArrack) = await readSteam()
         self.steamRunning = !pid.isEmpty
-        var hasArrack = false
-        if !pid.isEmpty, let log = try? String(contentsOfFile: "\(root)/build/addon.log", encoding: .utf8) {
-            hasArrack = log.contains("arrack[\(pid)]: ready")
-        }
         self.steamHasArrack = hasArrack
         checks.append(SetupCheckItem(
             title: "Steam Integration",
@@ -272,6 +268,33 @@ final class ArrackStore: ObservableObject {
         self.setupChecks = checks
     }
 
+    private func readSteam() async -> (pid: String, hasArrack: Bool) {
+        let found = await ShellRunner.run("/usr/bin/pgrep", args: ["-x", steamProcess])
+        let pid = found.output.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
+        guard !pid.isEmpty, let log = try? String(contentsOfFile: "\(arrackRoot)/build/addon.log", encoding: .utf8) else {
+            return (pid, false)
+        }
+        return (pid, log.contains("arrack[\(pid)]: ready"))
+    }
+
+    // Steam can be opened, restarted or closed at any time, also outside this app.
+    func followSteam() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(3))
+            if isBusy { continue }
+            let (pid, hasArrack) = await readSteam()
+            if !isBusy, !pid.isEmpty != steamRunning || hasArrack != steamHasArrack { await refreshSetupStatus() }
+        }
+    }
+
+    // The start script returns before Steam has loaded Arrack.
+    func waitForSteam(seconds: Int = 20) async {
+        for _ in 0..<(seconds * 2) {
+            if await readSteam().hasArrack { return }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
     // MARK: - Actions
 
     @discardableResult
@@ -282,6 +305,7 @@ final class ArrackStore: ObservableObject {
         if restart { args.insert("--restart", at: 0) }
         if let link = link { args.append(link) }
         let res = await ShellRunner.run("\(arrackRoot)/bin/arrack-steam", args: args)
+        if res.status == 0 { await waitForSteam() }
         if res.status == 3 {
             statusBanner = "Steam is already open without Arrack. Close your games, then choose Restart Steam."
         } else if res.status != 0 {

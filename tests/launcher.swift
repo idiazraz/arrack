@@ -70,5 +70,19 @@ struct LauncherProbe {
         holder.terminate()
         holder.waitUntilExit()
         print("released lock=\(WinePrefix.isOpen(prefix, locks: locks))")
+
+        // The fixture's start script returns two seconds before its Steam reports Arrack, like the real one.
+        store.steamProcess = "arrack-fake-stm"
+        await store.launchSteamWithArrack()
+        print("status after start=\(store.steamRunning && store.steamHasArrack)")
+        let follow = Task { await store.followSteam() }
+        _ = await ShellRunner.run("/usr/bin/pkill", args: ["-x", store.steamProcess])
+        try await Task.sleep(for: .seconds(5))
+        print("status after quit=\(store.steamRunning)")
+        _ = await ShellRunner.run("\(store.arrackRoot)/bin/arrack-steam")
+        try await Task.sleep(for: .seconds(8))
+        print("status after outside restart=\(store.steamHasArrack)")
+        follow.cancel()
+        _ = await ShellRunner.run("/usr/bin/pkill", args: ["-x", store.steamProcess])
     }
 }

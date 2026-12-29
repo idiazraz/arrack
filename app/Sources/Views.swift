@@ -84,7 +84,10 @@ struct MainView: View {
         }
         .sheet(item: $settingsGame) { GameSettingsSheet(store: store, game: $0) }
         .sheet(isPresented: $store.showSetupWizard) { SetupWizardView(store: store) }
-        .task { await store.refreshAll() }
+        .task {
+            await store.refreshAll()
+            await store.followSteam()
+        }
     }
 
     private func destination(_ section: AppSection, count: Int = 0) -> some View {

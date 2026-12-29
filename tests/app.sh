@@ -129,7 +129,17 @@ printf '1 58.5 20 0\n2 nan 20 0\n' > "$compat/arrack-fps.log"
 swiftc -target x86_64-apple-macosx15.0 -parse-as-library -o "$t/launcher-probe" \
     "$here"/app/Sources/{Models,Artwork,ArrackBackend,PerformanceOverlay,GameActivity}.swift \
     "$here/tests/launcher.swift" || exit 1
-out=$(HOME="$home" CFFIXED_USER_HOME="$home" "$t/launcher-probe" "$home") || exit 1
+mkdir -p "$home/Arrack/bin" "$home/Arrack/build"
+echo 'int sleep(int); int main(void) { return sleep(60); }' | clang -x c -o "$home/Arrack/bin/arrack-fake-stm" - || exit 1
+cat > "$home/Arrack/bin/arrack-steam" <<'SH'
+#!/bin/bash
+cd "$(dirname "$0")"; : > ../build/addon.log
+./arrack-fake-stm > /dev/null 2>&1 &
+pid=$!
+{ sleep 2; echo "arrack[$pid]: ready" > ../build/addon.log; } > /dev/null 2>&1 &
+SH
+chmod +x "$home/Arrack/bin/arrack-steam"
+out=$(cd "$home" && HOME="$home" CFFIXED_USER_HOME="$home" "$t/launcher-probe" "$home") || exit 1
 has "playable with limitations" "$out" "Game1: Playable with issues, playable=true"
 has "menu is not gameplay" "$out" "Game2: Menu reached, playable=false"
 has "blocked game" "$out" "Game3: Unsupported, playable=false"
@@ -150,6 +160,9 @@ has "crashed session offers advice" "$out" "crash advice=true"
 has "closed Windows folder" "$out" "no lock=false"
 has "game open without new frames" "$out" "held lock=true"
 has "stale lock file is not a running game" "$out" "released lock=false"
+has "Steam connected once it has loaded" "$out" "status after start=true"
+has "Steam closed is noticed" "$out" "status after quit=false"
+has "Steam restarted elsewhere is noticed" "$out" "status after outside restart=true"
 has "ignore invalid last frame" "$out" "last sample=58.5"
 
 echo "$((n-bad))/$n checks passed"
