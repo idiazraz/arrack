@@ -90,6 +90,12 @@ struct ArrackLauncherApp: App {
                 && GameActivity.read(log: "game finished, exit code 5", freshFrames: false, recentStart: false) == .failed
                 && GameActivity.read(log: "Unhandled page fault", freshFrames: false, recentStart: false) == .crashed
                 && GameLog.samples("bad\n1 nan 5 0\n2 60.4 17.8 1\n").map(\.fps) == [60.4]
+                && LibraryFilter.playable.includes(.playableWithIssues)
+                && !LibraryFilter.playable.includes(.menuOnly)
+                && !LibraryFilter.tested.includes(.untested)
+                && LibraryFilter.blocked.includes(.blocked)
+                && ArtworkCache.candidates(in: URL(fileURLWithPath: "/nonexistent"), appID: 1, hero: true)
+                    .first?.lastPathComponent == "library_hero.jpg"
             print(ok ? "arrack-app self-test ok" : "arrack-app self-test FAILED")
             exit(ok ? 0 : 1)
         }
@@ -99,7 +105,7 @@ struct ArrackLauncherApp: App {
         WindowGroup("Arrack") {
             MainView(store: store)
         }
-        .windowStyle(.hiddenTitleBar)
+        .commands { SidebarCommands() }
         .defaultSize(width: 1080, height: 700)
     }
 }
