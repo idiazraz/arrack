@@ -26,7 +26,7 @@ index 9c4b6f3..ac64f2f 100644
  
  #if defined(__LP64__) || defined(_WIN64)
 diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
-index d2ef5d4..2165373 100644
+index d2ef5d4..330059d 100644
 --- a/src/d3d11/d3d11_context_impl.cpp
 +++ b/src/d3d11/d3d11_context_impl.cpp
 @@ -31,6 +31,7 @@
@@ -262,7 +262,36 @@ index d2ef5d4..2165373 100644
      });
    }
  
-@@ -3305,7 +3354,9 @@ public:
+@@ -1925,6 +1974,8 @@ public:
+     } else {
+       state_.InputAssembler.InputLayout = nullptr;
+     }
++    // The buffer list only holds the slots this layout reads, in order, so another layout needs its own list.
++    state_.InputAssembler.VertexBuffers.set_dirty();
+     InvalidateRenderPipeline();
+   }
+   void
+@@ -3027,11 +3078,19 @@ public:
+   OMSetDepthStencilState(ID3D11DepthStencilState *pDepthStencilState, UINT StencilRef) override {
+     std::lock_guard<mutex_t> lock(mutex);
+ 
++    auto enabled = [&] {
++      auto state = state_.OutputMerger.DepthStencilState;
++      return (state ? state : default_depth_stencil_state)->IsEnabled();
++    };
++    bool was_enabled = enabled();
+     if (auto expected = com_cast<IMTLD3D11DepthStencilState>(pDepthStencilState)) {
+       state_.OutputMerger.DepthStencilState = expected.ptr();
+     } else {
+       state_.OutputMerger.DepthStencilState = nullptr;
+     }
++    // Without a pixel shader, a pipeline made while depth and stencil were off draws nothing at all.
++    if (enabled() != was_enabled)
++      InvalidateRenderPipeline();
+     state_.OutputMerger.StencilRef = StencilRef;
+     dirty_state.set(DirtyState::DepthStencilState);
+   }
+@@ -3305,7 +3364,9 @@ public:
      bool dirty_cbuffer = ShaderStage.ConstantBuffers.any_dirty_masked(reflection->ConstantBufferSlotMask);
      bool dirty_sampler = ShaderStage.Samplers.any_dirty_masked(reflection->SamplerSlotMask);
      bool dirty_srv = ShaderStage.SRVs.any_dirty_masked(reflection->SRVSlotMaskHi, reflection->SRVSlotMaskLo);
@@ -273,7 +302,7 @@ index d2ef5d4..2165373 100644
      if (!dirty_cbuffer && !dirty_sampler && !dirty_srv && !uav_bound)
        return;
  
-@@ -3464,18 +3515,27 @@ public:
+@@ -3464,18 +3525,27 @@ public:
          bool replaced = false;
          auto &entry = ShaderStage.ConstantBuffers.bind(slot, {pConstantBuffer}, replaced);
          if (!replaced) {
@@ -306,7 +335,7 @@ index d2ef5d4..2165373 100644
            }
            continue;
          }
-@@ -4375,6 +4435,8 @@ public:
+@@ -4375,6 +4445,8 @@ public:
  
    void
    ClearRenderTargetView(D3D11RenderTargetView *pRenderTargetView, const FLOAT ColorRGBA[4]) {
@@ -315,7 +344,7 @@ index d2ef5d4..2165373 100644
      InvalidateCurrentPass();
      auto clear_color = WMTClearColor{ColorRGBA[0], ColorRGBA[1], ColorRGBA[2], ColorRGBA[3]};
      auto &props = pRenderTargetView->description();
-@@ -4389,6 +4451,8 @@ public:
+@@ -4389,6 +4461,8 @@ public:
    ClearDepthStencilView(D3D11DepthStencilView *pDepthStencilView, UINT ClearFlags, FLOAT Depth, UINT8 Stencil) {
      if (ClearFlags == 0)
        return;
@@ -324,7 +353,7 @@ index d2ef5d4..2165373 100644
      InvalidateCurrentPass();
      auto &props = pDepthStencilView->description();
  
-@@ -4677,9 +4741,28 @@ public:
+@@ -4677,9 +4751,28 @@ public:
      Desc.SampleCount = state_.OutputMerger.SampleCount;
    }
  
@@ -353,7 +382,7 @@ index d2ef5d4..2165373 100644
      if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady)
        return DrawCallStatus::Tessellation;
      auto HS = GetManagedShader<PipelineStage::Hull>();
-@@ -4761,6 +4844,7 @@ public:
+@@ -4761,6 +4854,7 @@ public:
    template <bool IndexedDraw>
    DrawCallStatus
    FinalizeGeometryRenderPipeline() {
@@ -361,7 +390,7 @@ index d2ef5d4..2165373 100644
      if (cmdbuf_state == CommandBufferState::GeometryRenderPipelineReady)
        return DrawCallStatus::Geometry;
      if (!SwitchToRenderEncoder()) {
-@@ -4854,6 +4938,55 @@ public:
+@@ -4854,6 +4948,55 @@ public:
      return DrawCallStatus::Ordinary;
    }
  
@@ -417,7 +446,7 @@ index d2ef5d4..2165373 100644
    template <bool IndexedDraw>
    DrawCallStatus
    PreDraw() {
-@@ -4948,6 +5081,8 @@ public:
+@@ -4948,6 +5091,8 @@ public:
          cmd.rect_count = scissors.size();
        });
      }
@@ -750,7 +779,7 @@ index ad9256d..1cdf053 100644
      // std::construct_at(storage.data() + slot, std::forward<Element>(element));
      // idk why placement construction kills performance
 diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
-index 7b29f1e..ce3cf05 100644
+index 7b29f1e..01f889a 100644
 --- a/src/dxmt/dxmt_context.cpp
 +++ b/src/dxmt/dxmt_context.cpp
 @@ -23,6 +23,8 @@
@@ -762,7 +791,26 @@ index 7b29f1e..ce3cf05 100644
  #include "wsi_platform.hpp"
  #include <cstdint>
  #include <cfloat>
-@@ -205,6 +207,36 @@ template void ArgumentEncodingContext::encodeConstantBuffers<PipelineStage::Pixe
+@@ -94,13 +96,15 @@ ArgumentEncodingContext::encodeVertexBuffers(uint32_t slot_mask, uint64_t offset
+       continue;
+     auto &state = vbuf_[slot];
+     auto &buffer = state.buffer;
+-    if (!buffer.ptr()) {
+-      entries[index].buffer_handle = 0;
++    auto valid_length = buffer.ptr() && buffer->length() > state.offset ? buffer->length() - state.offset : 0;
++    if (!valid_length) {
++      // The shader doesn't check the length, so an empty slot, or an offset past the end, points at a buffer of zeros.
++      entries[index].buffer_handle = dummy_cbuffer_info_.gpu_address;
+       entries[index].stride = 0;
+       entries[index++].length = 0;
++      makeResident<PipelineStage::Vertex, kind>(dummy_cbuffer_, GetResidencyMask<kind>(PipelineStage::Vertex, true, false));
+       continue;
+     }
+-    auto valid_length = buffer->length() > state.offset ? buffer->length() - state.offset : 0;
+     auto [buffer_alloc, buffer_offset] =
+         access<PipelineStage::Vertex>(buffer, state.offset, valid_length, ResourceAccess::Read);
+     entries[index].buffer_handle = buffer_alloc->gpuAddress() + buffer_offset + state.offset;
+@@ -205,6 +209,36 @@ template void ArgumentEncodingContext::encodeConstantBuffers<PipelineStage::Pixe
      uint64_t argument_buffer_offset
  );
  
@@ -799,7 +847,7 @@ index 7b29f1e..ce3cf05 100644
  template <PipelineStage stage, PipelineKind kind>
  void
  ArgumentEncodingContext::encodeConstantBuffers(const MTL_SHADER_REFLECTION *reflection, const MTL_SM50_SHADER_ARGUMENT * constant_buffers, uint64_t offset) {
-@@ -226,6 +258,8 @@ ArgumentEncodingContext::encodeConstantBuffers(const MTL_SHADER_REFLECTION *refl
+@@ -226,6 +260,8 @@ ArgumentEncodingContext::encodeConstantBuffers(const MTL_SHADER_REFLECTION *refl
        auto [argbuf_alloc, argbuf_offset] = access<stage>(argbuf, cbuf.offset, valid_length, ResourceAccess::Read);
        encoded_buffer[arg.StructurePtrOffset] = argbuf_alloc->gpuAddress() + argbuf_offset + cbuf.offset;
        makeResident<stage, kind>(argbuf.ptr());
@@ -808,7 +856,7 @@ index 7b29f1e..ce3cf05 100644
        break;
      }
      default:
-@@ -963,6 +997,10 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+@@ -963,6 +999,10 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
        }
        auto gpu_buffer_ = data->allocated_argbuf;
        auto encoder = cmdbuf.renderCommandEncoder(render_pass_info);
@@ -819,7 +867,7 @@ index 7b29f1e..ce3cf05 100644
        data->fence_wait.forEach(
            data->fence_wait_vertex, // if a fence is waited pre-raster, no need to wait again at fragment
            [&](auto id) { encoder.waitForFence(fence_pool_[id], WMTRenderStagePreRaster); },
-@@ -1058,6 +1096,8 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+@@ -1058,6 +1098,8 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
      case EncoderType::Compute: {
        auto data = static_cast<ComputeEncoderData *>(current);
        auto encoder = cmdbuf.computeCommandEncoder(true);
