@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Independent WoT heartbeat. Save only numeric telemetry and known engine names."""
+import fcntl
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+import time
+
+FRAME = re.compile(rb"[0-9]{1,12} [0-9]{1,8}\.[0-9] [0-9]{1,12}\.[0-9] [0-9]{1,10}")
+GPU = re.compile(rb"^arrack: GPU error (-?[0-9]{1,10}), passes that did not finish:", re.M)
+
+
+def flush(fd):
+    if hasattr(fcntl, "F_FULLFSYNC"):
+        try:
+            fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+            return
+        except OSError:
+            pass
+    os.fsync(fd)
+
+
+def recent(path, offset):
+    # Bound reads even with verbose Wine logging. Retry partial lines next tick.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return offset, b""
+    with os.fdopen(fd, "rb") as src:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return offset, b""
+        start = max(offset, info.st_size - 65536)
+        src.seek(start)
+        data = src.read(65536)
+        end = data.rfind(b"\n") + 1
+        return start + end, data[:end]
+
+
+def record(parent, engine, folder):
+    dest = folder / "arrack-sessions"
+    dest.mkdir(mode=0o700, exist_ok=True)
+    if dest.is_symlink():
+        raise OSError("unsafe session directory")
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    with tempfile.NamedTemporaryFile(dir=dest, prefix=f"wot-{stamp}-", suffix=".log",
+                                     delete=False, buffering=0) as out:
+        def event(text):
+            out.write(f"{int(time.time())} {text}\n".encode("ascii"))
+
+        name = engine.name if engine.name in ("patched", "run", "dx12", "mgrr") else "custom"
+        gpu = int(os.environ.get("ARRACK_GPU_LOG") == "1")
+        sync = int(os.environ.get("WINEMSYNC") == "1")
+        cap = os.environ.get("ARRACK_FPS_CAP", "")
+        if not re.fullmatch(r"[0-9]{1,4}", cap):
+            cap = "other" if cap else "unset"
+        event(f"start appid=1407200 engine={name} gpu_log={gpu} msync={sync} cap={cap}")
+        flush(out.fileno())
+        old = sorted(p for p in dest.iterdir()
+                     if re.fullmatch(r"wot-\d{8}-\d{6}-[a-z0-9_]{8}\.log", p.name)
+                     and p != Path(out.name))
+        for path in old[:-4]:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                # A locked old record should not stop new samples.
+                continue
+
+        fps = log = 0
+        deadline = time.monotonic() + 5
+        while True:
+            ended = os.getppid() != parent
+            fps, lines = recent(folder / "arrack-fps.log", fps)
+            for line in lines.splitlines():
+                if FRAME.fullmatch(line):
+                    event("frame " + line.decode("ascii"))
+            log, lines = recent(folder / "arrack.log", log)
+            errors = GPU.findall(lines)
+            for code in errors:
+                event("metal_error " + code.decode("ascii"))
+            event("launcher_gone" if ended else "heartbeat")
+            if ended or errors or time.monotonic() >= deadline:
+                flush(out.fileno())
+                deadline = time.monotonic() + 5
+            if ended:
+                return
+            time.sleep(1)
+
+
+if __name__ == "__main__":
+    try:
+        record(int(sys.argv[1]), Path(sys.argv[2]), Path(os.environ["STEAM_COMPAT_DATA_PATH"]))
+    except OSError as exc:
+        print(f"arrack: session recording stopped (errno {exc.errno})", file=sys.stderr)

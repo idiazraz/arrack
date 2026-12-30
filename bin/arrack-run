@@ -216,6 +216,14 @@ put "$win/i386-windows/lsteamclient.dll" "$c/windows/syswow64/lsteamclient.dll"
 steam="$c/Program Files (x86)/Steam"
 for f in steam.exe steamclient.dll steamclient64.dll; do put "$engine/lib/winsteam/$f" "$steam/$f"; done
 
+# Keep Wine as Steam's child. The recorder watches this PID across exec and
+# flushes its own file off the render thread, even if frames stop arriving.
+if [ "$appid" = 1407200 ] && [ "$standalone" = 0 ] && [ -z "${ARRACK_SETUP:-}" ] &&
+   [ "${ARRACK_CRASH_LOG:-1}" = 1 ] && [ -n "${STEAM_COMPAT_DATA_PATH:-}" ] &&
+   [ "${ARRACK_FPS_LOG:-}" = "$STEAM_COMPAT_DATA_PATH/arrack-fps.log" ]; then
+    python3 "$repo/bin/record-session" "$$" "$engine" </dev/null >/dev/null &
+fi
+
 # Set last: macOS strips DYLD_* from anything started through a system tool.
 cd "${ARRACK_CWD:-$(dirname "$exe")}"
 export DYLD_INSERT_LIBRARIES="$bridge${DYLD_INSERT_LIBRARIES:+:$DYLD_INSERT_LIBRARIES}"

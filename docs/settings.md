@@ -54,6 +54,33 @@ In the same folder:
 - `arrack.log`: what happened the last time the game ran
 - `arrack-fps.log`: one line a second with the time, frame rate, slowest frame in milliseconds, and sound gaps
 
+## World of Tanks freezes
+
+Steam launches of World of Tanks (1407200) keep the last five session logs in
+`steamapps/compatdata/1407200/arrack-sessions/`. Set `ARRACK_CRASH_LOG=0` in
+the game's settings to disable recording. It runs separately from Wine and
+leaves graphics options unchanged.
+
+After a forced restart, copy the newest `wot-*.log` before playing again.
+Filenames use UTC. Each line starts with Unix time in seconds.
+
+- `start` records the engine name and requested GPU logging, fast sync and frame cap.
+- `heartbeat` means the recorder ran. If these continue after the last `frame`,
+  the recorder was still running without new frame samples. Loading screens
+  and missing frame logging can also leave gaps.
+- `frame` gives the original sample time, FPS, slowest frame in ms and sound gaps.
+- `metal_error` gives a numeric error if Metal reported one in the game log.
+  Set `ARRACK_GPU_LOG=1` for GPU diagnostics. A lockup may prevent the callback.
+- `launcher_gone` means the recorder saw its parent exit, including on a crash.
+  A missing marker means recording ended without observing that exit.
+  Neither outcome identifies the cause of a freeze.
+
+The recorder requests a disk flush at startup, every five seconds, on a Metal
+error and at the end. A forced reset can still lose recent data. Compare
+timestamps with any macOS panic or GPU restart reports. Keep the original
+game log private. The separate session file excludes arguments, paths and raw
+game output.
+
 ## GPU resets
 
 Run `bin/check-gpu` after the game closes. It compares macOS Wine GPU reports

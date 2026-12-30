@@ -137,4 +137,5 @@ rm -rf "$frepo/engine/patched"
 out=$(env -u ARRACK_ENGINE "$frepo/bin/arrack-run" --appid 620 "$g" 2>&1); has "fallback to run without patched" "picked=run"
 n=$((n+1))
 grep -q '"arrack_proton"' "$here/addon/tools/arrack/compatibilitytool.vdf" || { bad=$((bad+1)); echo "FAIL compatibilitytool.vdf missing arrack_proton"; }
+python3 "$here/tests/session.py" "$t" "$g" || exit 1
 echo "$((n-bad))/$n checks passed"; [ $bad = 0 ]
