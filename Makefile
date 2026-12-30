@@ -30,6 +30,7 @@ test: all
 	build/audio-policy
 	tests/run.sh
 	tests/select.sh
+	tests/freeze.sh
 	tests/compat.sh
 	tests/app.sh
 # Needs the unpacked engine. Shows a small window for 4 seconds.
