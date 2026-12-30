@@ -176,7 +176,7 @@ struct GameDetail: View {
                         }
                     }
                     if !game.antiCheatWarnings.isEmpty {
-                        Label("Anti-cheat detected (\(game.antiCheatWarnings.joined(separator: ", "))). Launch or online play may be blocked. Arrack never bypasses anti-cheat.",
+                        Label("Anti-cheat detected (\(game.antiCheatWarnings.joined(separator: ", "))). Launch or online play may be blocked. Arrack never bypasses anti-cheat. For online play, check whether a cloud gaming service offers this game.",
                               systemImage: "exclamationmark.shield.fill").foregroundStyle(CompatStatus.blocked.color).panel()
                     }
                     HStack(alignment: .top, spacing: 20) {

@@ -17,15 +17,15 @@ DIAG = Path("/Library/Logs/DiagnosticReports")
 DEFAULT_DB = REPO / "docs/compatibility.json"
 DEFAULT_MD = REPO / "docs/compatibility.md"
 
-ANTICHEAT_PATTERNS = (
-    "easyanticheat",
-    "beservice",
-    "bedaisy",
-    "battleye",
-    "vgk.sys",
-    "gameguard",
-    "xigncode",
-)
+# The app warns from the same table (antiCheatNames in ArrackBackend.swift). tests/compat.sh compares them.
+ANTICHEAT_NAMES = {
+    r"easyanticheat": "Easy Anti-Cheat",
+    r"battleye|(?<![a-z])be(service|client|daisy)": "BattlEye",
+    r"(?<![a-z])nprotect|gameguard": "nProtect GameGuard",
+    r"xigncode": "XIGNCODE3",
+    r"(?<![a-z])vg(k\.sys|c\.exe)": "Riot Vanguard",
+    r"randgrid\.sys": "RICOCHET Anti-Cheat",
+}
 
 IGNORED_EXES = (
     "steam.exe",
@@ -105,9 +105,8 @@ def inspect_install_dir(game_dir):
             low = entry.lower()
             if low.endswith(".exe"):
                 has_exe = True
-            for pat in ANTICHEAT_PATTERNS:
-                if pat in low:
-                    anti_cheat.add(entry)
+            if any(re.search(pat, low) for pat in ANTICHEAT_NAMES):
+                anti_cheat.add(entry)
     return {
         "exists": True,
         "native_mac": bool(top_apps) and not has_exe,

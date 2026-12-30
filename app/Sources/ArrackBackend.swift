@@ -170,7 +170,7 @@ final class ArrackStore: ObservableObject {
         self.steamGames = discoveredSteam
 
         // Load standalone games
-        self.standaloneGames = loadStandaloneGames(supportDir: support)
+        await loadStandaloneGames(supportDir: support)
 
         // Check Steam process, engines, URL handler, doctor
         await refreshSetupStatus()
@@ -409,7 +409,7 @@ final class ArrackStore: ObservableObject {
         let entry = StandaloneEntry(id: String(cleanID), name: baseName, exePath: url.path, launchArgs: "", addedAt: Date())
         entries.append(entry)
         saveStandaloneEntries(entries, supportDir: arrackSupportDir)
-        self.standaloneGames = loadStandaloneGames(supportDir: arrackSupportDir)
+        Task { await loadStandaloneGames(supportDir: arrackSupportDir) }
         statusBanner = "Added \(baseName) to Standalone games."
     }
 
@@ -417,7 +417,8 @@ final class ArrackStore: ObservableObject {
         var entries = loadStandaloneEntries(supportDir: arrackSupportDir)
         entries.removeAll { "standalone-\($0.id)" == game.id }
         saveStandaloneEntries(entries, supportDir: arrackSupportDir)
-        self.standaloneGames = loadStandaloneGames(supportDir: arrackSupportDir)
+        standaloneGames.removeAll { $0.id == game.id }
+        Task { await loadStandaloneGames(supportDir: arrackSupportDir) }
         statusBanner = "Removed \(game.name) from the list (game files and saves kept)."
     }
 
@@ -649,8 +650,18 @@ final class ArrackStore: ObservableObject {
         }
     }
 
-    private func loadStandaloneGames(supportDir: String) -> [GameItem] {
-        loadStandaloneEntries(supportDir: supportDir).map { e in
+    private func loadStandaloneGames(supportDir: String) async {
+        let entries = loadStandaloneEntries(supportDir: supportDir)
+        let games = await Task.detached(priority: .userInitiated) {
+            ArrackStore.standaloneItems(entries, supportDir: supportDir)
+        }.value
+        // The list changed while the folders were read. That change started its own load.
+        guard loadStandaloneEntries(supportDir: supportDir).map(\.id) == entries.map(\.id) else { return }
+        standaloneGames = games
+    }
+
+    nonisolated private static func standaloneItems(_ entries: [StandaloneEntry], supportDir: String) -> [GameItem] {
+        entries.map { e in
             let dir = (e.exePath as NSString).deletingLastPathComponent
             let compat = "\(supportDir)/compatdata/standalone-\(e.id)"
             return GameItem(
@@ -666,7 +677,7 @@ final class ArrackStore: ObservableObject {
                 graphicsAPI: "Standalone",
                 avgFPS: nil,
                 notes: "Independent Windows executable launched directly via Arrack.",
-                antiCheatWarnings: ArrackStore.detectAntiCheat(in: dir),
+                antiCheatWarnings: detectAntiCheat(in: dir, depth: standaloneScanDepth(dir)),
                 profileSummary: nil,
                 profileExperimental: false,
                 hasProfile: false
@@ -754,24 +765,47 @@ final class ArrackStore: ObservableObject {
         return ns.substring(with: m.range(at: 1))
     }
 
-    nonisolated static func detectAntiCheat(in folder: String) -> [String] {
-        let fm = FileManager.default
-        guard let items = try? fm.contentsOfDirectory(atPath: folder) else { return [] }
-        let markers: [(String, String)] = [
-            ("easyanticheat", "Easy Anti-Cheat"),
-            ("battleye", "BattlEye"),
-            ("beservice", "BattlEye"),
-            ("nprotect", "nProtect GameGuard"),
-            ("vanguard", "Riot Vanguard"),
-            ("ricochet", "RICOCHET Anti-Cheat"),
-        ]
-        var found: [String] = []
-        for item in items {
-            let low = item.lowercased()
-            for (needle, label) in markers where low.contains(needle) {
-                if !found.contains(label) { found.append(label) }
-            }
+    /// File and folder names that show an anti-cheat, in lower case. `bin/test-game` has the same table, and
+    /// tests/compat.sh compares the two. Warnings only: nothing here changes how a game starts.
+    nonisolated static let antiCheatNames: [(String, String)] = [
+        (#"easyanticheat"#, "Easy Anti-Cheat"),
+        (#"battleye|(?<![a-z])be(service|client|daisy)"#, "BattlEye"),
+        (#"(?<![a-z])nprotect|gameguard"#, "nProtect GameGuard"),
+        (#"xigncode"#, "XIGNCODE3"),
+        (#"(?<![a-z])vg(k\.sys|c\.exe)"#, "Riot Vanguard"),
+        (#"randgrid\.sys"#, "RICOCHET Anti-Cheat"),
+    ]
+
+    /// Reads names in the game folder and up to `depth` folders below it. Symbolic links are not followed.
+    /// Slow for big games or disks that are asleep, so call it off the main thread.
+    nonisolated static func detectAntiCheat(in folder: String, depth: Int = 3) -> [String] {
+        let root = URL(fileURLWithPath: folder).resolvingSymlinksInPath()
+        guard let items = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return [] }
+        var missing = antiCheatNames.compactMap { pattern, label in
+            (try? NSRegularExpression(pattern: pattern)).map { ($0, label) }
         }
-        return found
+        var found = Set<String>()
+        for case let item as URL in items {
+            if items.level > depth { items.skipDescendants() }
+            let name = item.lastPathComponent.lowercased()
+            let range = NSRange(name.startIndex..., in: name)
+            missing.removeAll { regex, label in
+                guard regex.firstMatch(in: name, range: range) != nil else { return false }
+                found.insert(label)
+                return true
+            }
+            if missing.isEmpty { break }
+        }
+        return antiCheatNames.map(\.1).filter(found.contains)
+    }
+
+    /// An `.exe` kept loose in Downloads, on the desktop or at the top of a disk has no game folder of its own.
+    /// Looking below it would search unrelated files, so only that folder is read.
+    nonisolated static func standaloneScanDepth(_ folder: String, home: String = NSHomeDirectory()) -> Int {
+        let dir = URL(fileURLWithPath: folder).resolvingSymlinksInPath().pathComponents
+        let home = URL(fileURLWithPath: home).resolvingSymlinksInPath().pathComponents
+        let shared = home.starts(with: dir) || Array(dir.dropLast()) == home
+            || (dir.count <= 3 && dir.dropFirst().first == "Volumes") || dir.count <= 2
+        return shared ? 0 : 3
     }
 }

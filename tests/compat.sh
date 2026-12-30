@@ -4,7 +4,7 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 python3 -m py_compile "$here/bin/test-game"
-python3 - "$here/bin/test-game" "$t" <<'PY'
+python3 - "$here/bin/test-game" "$t" "$here/app/Sources/ArrackBackend.swift" <<'PY'
 import importlib.util, json
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -14,6 +14,16 @@ spec = importlib.util.spec_from_loader("test_game", SourceFileLoader("test_game"
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 tmp = Path(sys.argv[2])
+
+# The app and this tool must warn about the same anti-cheats.
+import re
+swift = Path(sys.argv[3]).read_text().split("antiCheatNames: [(String, String)] = [")[1].split("\n    ]")[0]
+assert dict(re.findall(r'\(#"(.+?)"#, "(.+?)"\)', swift)) == mod.ANTICHEAT_NAMES, swift
+game = tmp / "anticheat"
+(game / "Bin/Win64").mkdir(parents=True)
+for name in ("BEService_x64.exe", "AdobeService.exe", "unprotect.exe", "ricochet.wad", "vgk.sys"):
+    (game / "Bin/Win64" / name).touch()
+assert mod.inspect_install_dir(game)["anti_cheat"] == ["BEService_x64.exe", "vgk.sys"]
 
 from unittest.mock import patch
 from types import SimpleNamespace

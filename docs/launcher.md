@@ -11,7 +11,7 @@ Arrack reads installed games from the Steam libraries listed in `libraryfolders.
 Choose **Play** on a game card, or open the artwork or title for details. The game page shows the test result, what it means, frame rate and settings. Use **More** to find game files or request a clean quit. Press **⌘R** to refresh, **⌘[** to go back or **⌘P** to play from game details when Play is available.
 
 - **Compatibility** comes from [Arrack’s test results](compatibility.json). The Playable filter includes games with known issues. Reaching a menu, displaying a picture or starting a launcher does not establish gameplay. Untested games have no recorded result. Unsupported games explain the blocker and require confirmation under **More** to try a launch.
-- **Anti-cheat warnings** open in game details before launch. Anti-cheat may prevent a game from starting or connecting online. Arrack never bypasses it.
+- **Anti-cheat warnings** open in game details before launch. Arrack looks for the file names of Easy Anti-Cheat, BattlEye, nProtect GameGuard, XIGNCODE3, Riot Vanguard and RICOCHET in the game folder and up to three folders below it. No warning does not prove a game has no anti-cheat. Anti-cheat may prevent a game from starting or connecting online. Arrack never bypasses it.
 - **Game activity** shows **Running** for as long as Wine is open in the game’s Windows folder, including loading screens. Cards keep the compatibility result after a game closes. If the last run crashed or ended with an error, the game page says so and offers a report. Exit code 1 alone isn’t treated as an error because many games return it after a normal session.
 - **Standalone** lets you add a Windows `.exe` with the plus button. Arrack uses `bin/arrack-run --standalone` and a separate Windows folder under `~/Library/Application Support/Arrack/compatdata/`. Removing an entry keeps its files and saves.
 
@@ -40,4 +40,4 @@ bin/install-app   # build, sign, and install ~/Applications/Arrack.app
 
 ## Attribution
 
-Several launcher concepts (auto-discovered Steam library, standalone `.exe` runs, anti-cheat warnings, log-to-advice diagnostics, and shareable hardware/log reports) were inspired by [MAC-TONIUM](https://github.com/N1rt0nG1thub/MAC-TONIUM) by N1rt0nG1thub (MIT). All Arrack app code is written from scratch.
+Several launcher concepts (auto-discovered Steam library, standalone `.exe` runs, anti-cheat warnings, log-to-advice diagnostics, and shareable hardware/log reports) were inspired by [MAC-TONIUM](https://github.com/N1rt0nG1thub/MAC-TONIUM) by N1rt0nG1thub (MIT), as were the deeper anti-cheat search and some of the names it looks for. All Arrack app code is written from scratch.

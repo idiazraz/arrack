@@ -20,6 +20,13 @@ struct LauncherProbe {
             print("\(game.name): \(game.status.label), playable=\(game.status.isPlayable)")
         }
 
+        for name in try fm.contentsOfDirectory(atPath: home.path + "/anticheat").sorted() {
+            print("anti-cheat \(name)=\(ArrackStore.detectAntiCheat(in: home.path + "/anticheat/" + name))")
+        }
+        let depths = ["", "/Downloads", "/Games/Demo"].map { ArrackStore.standaloneScanDepth(home.path + $0, home: home.path) }
+            + ["/", "/Volumes/Disk", "/Volumes/Disk/Demo"].map { ArrackStore.standaloneScanDepth($0, home: home.path) }
+        print("standalone depths=\(depths)")
+
         let cache = ArtworkCache()
         for id in 1...3 {
             let image = await cache.image(for: id, hero: false)

@@ -126,6 +126,15 @@ echo keep > "$compat/settings/sentinel"
 echo 'steam.exe: game finished, exit code 3221225477' > "$compat/arrack.log"
 printf '1 58.5 20 0\n2 nan 20 0\n' > "$compat/arrack-fps.log"
 
+# Anti-cheat names: at the top, three folders down, one folder too deep, behind a link, and look-alikes.
+ac="$home/anticheat"
+mkdir -p "$ac"/{top,nested/a/b/c,deep/a/b/c/d,link,names,all} || exit 1
+touch "$ac/top/EasyAntiCheat_EOS.exe" "$ac/nested/a/b/c/BEClient_x64.dll" "$ac/deep/a/b/c/d/vgk.sys" \
+    "$ac"/names/{AdobeService.exe,unprotect.exe,ricochet.wad,Vanguard.pak} \
+    "$ac"/all/{EasyAntiCheat,BattlEye,GameGuard.des,xigncode.log,vgk.sys,Randgrid.sys}
+ln -s "$ac/top" "$ac/link/other"
+ln -s "$ac/nested" "$ac/rootlink"
+
 swiftc -target x86_64-apple-macosx15.0 -parse-as-library -o "$t/launcher-probe" \
     "$here"/app/Sources/{Models,Artwork,ArrackBackend,PerformanceOverlay,GameActivity}.swift \
     "$here/tests/launcher.swift" || exit 1
@@ -144,6 +153,14 @@ has "playable with limitations" "$out" "Game1: Playable with issues, playable=tr
 has "menu is not gameplay" "$out" "Game2: Menu reached, playable=false"
 has "blocked game" "$out" "Game3: Unsupported, playable=false"
 has "missing test record" "$out" "Game4: Untested, playable=false"
+has "anti-cheat in the game folder" "$out" 'anti-cheat top=["Easy Anti-Cheat"]'
+has "anti-cheat three folders down" "$out" 'anti-cheat nested=["BattlEye"]'
+has "anti-cheat search stops below that" "$out" 'anti-cheat deep=[]'
+has "anti-cheat search ignores links" "$out" 'anti-cheat link=[]'
+has "linked game folder is read" "$out" 'anti-cheat rootlink=["BattlEye"]'
+has "similar names are not anti-cheat" "$out" 'anti-cheat names=[]'
+has "every anti-cheat name" "$out" 'anti-cheat all=["Easy Anti-Cheat", "BattlEye", "nProtect GameGuard", "XIGNCODE3", "Riot Vanguard", "RICOCHET Anti-Cheat"]'
+has "loose exe does not search shared folders" "$out" "standalone depths=[0, 0, 3, 0, 0, 3]"
 has "corrupt cover falls back to nested header" "$out" "card 1: image"
 has "legacy Steam artwork" "$out" "card 2: image"
 has "missing artwork uses initials" "$out" "card 3: initials"
