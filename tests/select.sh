@@ -52,8 +52,8 @@ assert apis(pe(tmp / 'f/g.exe', ['opengl32.dll'])) == ['OpenGL']
 for bad in (b'', b'MZ', b'not a program' * 99, pe(tmp / 'x.exe', ['d3d11.dll']).read_bytes()[:0x500]):
     (tmp / 'bad.exe').write_bytes(bad); apis(tmp / 'bad.exe')
 
-def pick(apis, metal3=True, failed={}, allow=False, have=('run', 'patched', 'dx12', 'accelvk')):
-    return sel.choose(apis, 'g.exe', 'AMD Navi21', metal3, 26, failed, allow, lambda e: e in have)
+def pick(apis, metal3=True, failed={}, allow=False, have=('run', 'patched', 'dx12', 'accelvk'), build='25G450'):
+    return sel.choose(apis, 'g.exe', 'AMD Navi21', metal3, build, failed, allow, lambda e: e in have)
 d12, d11, d9 = ['DirectX 12'], ['DirectX 11'], ['DirectX 9']
 assert pick(d11)[0] == 'patched' and 'DXMT' in pick(d11)[1]
 assert pick(d11, have=('run',))[0] == 'run'
@@ -70,7 +70,15 @@ assert pick(d12, allow=True, failed={'dx12': 'x'})[0] == 'patched'
 assert sel.ACCELVK['enabled'] is False and not sel.ACCELVK['tested']
 sel.ACCELVK['enabled'] = True
 assert pick(d11)[0] == 'patched'
-sel.ACCELVK['tested'] = {('AMD Navi21', 26)}
+sel.ACCELVK['tested'] = {('AMD Navi21', '25G450')}
+assert pick(d11, build='25G332')[0] == 'patched'
+assert pick(d11, build=None)[0] == 'patched'
+from unittest.mock import patch
+for value, expected in [('25G450\n', '25G450'), ('26', None), ('', None)]:
+    with patch.object(subprocess, 'check_output', return_value=value):
+        assert sel.macos_build() == expected
+with patch.object(subprocess, 'check_output', side_effect=OSError()):
+    assert sel.macos_build() is None
 assert pick(d11)[0] == pick(d12)[0] == 'accelvk' and pick(d9)[0] == 'patched'
 assert pick(d11, failed={'accelvk': 'x'})[0] == 'patched'
 sel.ACCELVK.update(enabled=False, tested=set())

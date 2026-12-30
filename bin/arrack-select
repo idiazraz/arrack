@@ -14,7 +14,7 @@ REPO = Path(__file__).resolve().parent.parent
 REPORTS = Path(os.environ.get('ARRACK_REPORTS') or '/Library/Logs/DiagnosticReports')
 
 # A place for AccelVK, which Arrack doesn't include. It stays off until 'enabled' is set here and
-# the card and macOS version have been tested: add them as ('AMD Navi21', 26).
+# the GPU family and exact macOS build have been tested together.
 ACCELVK = {'enabled': False, 'engine': 'accelvk', 'tested': set()}
 
 APIS = {
@@ -144,6 +144,16 @@ def gpu():
     return max(cards, key=lambda c: c[0])[1:] if cards else ('unknown graphics card', None)
 
 
+def macos_build():
+    """Private driver interfaces can differ between updates of the same macOS release."""
+    try:
+        value = subprocess.check_output(['/usr/bin/sw_vers', '-buildVersion'], text=True,
+                                        timeout=3, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+    return value if re.fullmatch(r'[0-9]+[A-Z][0-9]+[a-z]?', value) else None
+
+
 def installed(engine):
     return os.access(REPO / 'engine' / engine / 'bin/wine', os.X_OK)
 
@@ -163,7 +173,7 @@ def failure(state):
     return None
 
 
-def choose(apis, source, card, metal3, macos, failed, allow12, have):
+def choose(apis, source, card, metal3, build, failed, allow12, have):
     """(engine, reason). Pure, so the tests can try any computer."""
     base = 'patched' if have('patched') else 'run'
     seen = ' and '.join(apis) + f' (from {source})' if apis else 'no known graphics library named by the game'
@@ -172,9 +182,9 @@ def choose(apis, source, card, metal3, macos, failed, allow12, have):
     only12 = 'DirectX 12' in apis and not modern
 
     vk = ACCELVK
-    if (vk['enabled'] and (card, macos) in vk['tested']
+    if (vk['enabled'] and build and (card, build) in vk['tested']
             and (modern or only12) and vk['engine'] not in failed and have(vk['engine'])):
-        return vk['engine'], f'{facts}: AccelVK is tested on this card'
+        return vk['engine'], f'{facts}: AccelVK tested on this GPU family and macOS build {build}'
     if only12:
         if 'dx12' in failed:
             return base, f"{facts}: not using the DirectX 12 engine because {failed['dx12']}"
@@ -215,12 +225,9 @@ def main():
         if why:
             failed[last] = why
 
-    try:
-        macos = int(os.uname().release.split('.')[0]) + 1  # Darwin 25 is macOS 26
-    except ValueError:
-        macos = 0
+    build = macos_build() if ACCELVK['enabled'] else None
     apis, source = game_apis(exe)
-    engine, reason = choose(apis, source, *gpu(), macos, failed,
+    engine, reason = choose(apis, source, *gpu(), build, failed,
                             os.environ.get('ARRACK_AUTO_DX12') == '1', installed)
     if state_file and (engine in ('dx12', ACCELVK['engine']) or failed or last):
         new = {'engine': engine, 'started': int(time.time()), 'failed': failed}
