@@ -9,6 +9,7 @@
 | `dxmt-0.81-depth-bias.patch` | DXMT v0.81 | gives a depth offset its real size on 24-bit depth buffers, where it came out up to a thousand times too small (fixes the grey outlines around tanks in World of Tanks) |
 | `dxmt-0.81-shared-edges.patch` | DXMT v0.81 | keeps adjacent terrain patches aligned and limits mesh work per direct draw on AMD to prevent missing triangles |
 | `dxmt-0.81-terrain-batches.patch` | DXMT v0.81 | batches more World of Tanks terrain per draw when the matching shaders and their shared dynamic buffer confirm a detail factor of 1 to 5. For the known 25 m grid, batches grow from 52 groups near the camera to 96 or 128 farther away. This changes only draw boundaries. Unrecognized shaders keep the conservative limit. |
+| `dxmt-0.81-flat-terrain.patch` | DXMT v0.81 | draws World of Tanks terrain tiles whose detail factor is exactly 1 (from about 48 m away) as ordinary triangles instead of through mesh shaders, and gives nearer tiles a smaller mesh output. Only shaders recognised as the game's terrain take this path. Both halves of DXMT must come from the same build |
 | `dxmt-0.81-dx12.patch` | DXMT v0.81, after the ones above | [DirectX 12](dx12.md) on AMD cards, experimental |
 | `wine-11.23-darwin-msync.patch` | Wine 11.23 | Windows sync objects in shared memory (from Blacksmith) |
 | `wine-11.23-display-lock.patch` | Wine 11.23 | fixes a deadlock when a game changes displays |

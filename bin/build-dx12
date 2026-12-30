@@ -14,7 +14,7 @@ if [ ! -d "$src" ]; then
     git -C "$src.part" submodule -q update --init --depth 1 include/native/directx
     mv "$src.part" "$src"
 fi
-fixes="split-tessellation empty-slots object-buffers missing-outputs depth-bias shared-edges terrain-batches"
+fixes="split-tessellation empty-slots object-buffers missing-outputs depth-bias shared-edges terrain-batches flat-terrain"
 patches="$fixes dx12"; dx12=true; dlls="d3d11 dxgi d3d12"
 if [ "${1:-}" = --dx11 ]; then
     work=${2:?missing staging directory}
