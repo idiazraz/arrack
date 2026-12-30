@@ -10,13 +10,18 @@ def sessions(log):
     pattern = r'^\[(.{19})\] AppID (\d+) (adding|no longer tracking) PID (\d+)\b'
     for stamp, app, action, pid in re.findall(pattern, log, re.M):
         key = (app, pid)
+        try:
+            datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            active.pop(key, None)
+            continue
         if action == 'adding':
             active[key] = stamp
         elif key in active:
             spans.append((active.pop(key), stamp, app, pid))
     return spans  # Require both ends so stale PIDs cannot claim later crashes.
 
-def summarize(report, spans):
+def match_report(report, spans):
     date = re.search(r'^Date/Time:\s+(.+)$', report, re.M)
     if not date or not re.search(r'^Application:\s+wine\s*$', report, re.M):
         return
@@ -32,6 +37,13 @@ def summarize(report, spans):
     detail = 'no fault status'
     if fault:
         detail = '{} {} {}'.format(fault[2], 'zero' if int(fault[1], 16) == 0 else 'nonzero', fault[4])
+    return stamp, games, match, detail
+
+def summarize(report, spans):
+    result = match_report(report, spans)
+    if not result:
+        return
+    stamp, games, match, detail = result
     print(stamp, ','.join(sorted(games)) or '-', match, detail, sep=' | ')
 
 if __name__ == '__main__':

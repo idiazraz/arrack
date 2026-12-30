@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import time
@@ -250,6 +251,32 @@ def gpu_reports():
     return {p.name for p in DIAG.glob("*.gpuRestart")}
 
 
+def matched_resets(reports, appid, launch_ns, end_ns):
+    if not reports:
+        return 0
+    # Use the same completed Steam PID intervals as the offline checker.
+    checker = runpy.run_path(str(REPO / "bin/check-gpu"))
+    try:
+        log = (STEAM / "logs/gameprocess_log.txt").read_text(errors="replace")
+    except OSError:
+        return 0
+    spans = checker["sessions"](log)
+    start, end = [datetime.fromtimestamp(ns // 1_000_000_000).isoformat(" ")
+                  for ns in (launch_ns, end_ns)]
+    count = 0
+    for name in reports:
+        try:
+            report = (DIAG / name).read_text(errors="replace")
+        except OSError:
+            continue
+        result = checker["match_report"](report, spans)
+        if result:
+            stamp, games, match, _ = result
+            if start <= stamp <= end and match == "process" and games == {str(appid)}:
+                count += 1
+    return count
+
+
 def post_external_quit(prefix):
     """Ask Wine's macOS driver (winemac.drv) for a clean prefix-scoped quit."""
     if sys.platform != "darwin":
@@ -492,8 +519,8 @@ def main():
     cloud_path = STEAM / "logs/cloud_log.txt"
 
     previous = json.loads(args.db.read_text())["games"] if args.db.is_file() else []
-    if any(g["appid"] == args.appid and g.get("gpu_resets_delta") for g in previous):
-        sys.exit("Prior GPU reset recorded. Skip unattended testing and investigate manually.")
+    if any(g["appid"] == args.appid and (g.get("gpu_resets_delta") or g.get("gpu_reports_unmatched")) for g in previous):
+        sys.exit("Prior GPU report recorded. Skip unattended testing and investigate manually.")
     gpu_before = gpu_reports()
     new_reports = set()
     launch_ns = time.time_ns()
@@ -561,10 +588,10 @@ def main():
     su = compat / "pfx/drive_c/users/steamuser"
     steamuser_symlink = su.is_symlink() if su.exists() or su.is_symlink() else None
 
-    gpu_delta = len(new_reports)
+    gpu_delta = matched_resets(new_reports, args.appid, launch_ns, time.time_ns())
     if gpu_delta > 0:
         status = "gpu_reset"
-    elif started_at is None:
+    elif new_reports or started_at is None:
         status = "blocked"
     elif froze:
         status = "froze"
@@ -600,11 +627,14 @@ def main():
         "mic_guard_triggered": alog["mic_guard_triggered"],
         "anti_cheat": layout["anti_cheat"],
         "gpu_resets_delta": gpu_delta,
+        "gpu_reports_unmatched": len(new_reports) - gpu_delta,
         "exit_code": alog["exit_code"],
         "shutdown": shutdown,
         "clean_exit": clean_exit and alog["exit_code"] == 0,
         "error_highlights": alog["error_highlights"],
         "notes": args.notes or (
+            "New GPU report without a confirmed game match. Review manually."
+            if new_reports and not gpu_delta else
             f"Unattended {args.duration}s startup check."
             if status in ("rendered", "launched")
             else f"Status {status} after {uptime_s}s."
@@ -615,7 +645,7 @@ def main():
         sys.exit("Game still open. Check for a prompt and quit manually. Result not saved.")
     if args.record:
         upsert_db(args.db, args.md, result, sysinfo)
-    return 1 if gpu_delta or froze else 0
+    return 1 if new_reports or froze else 0
 
 
 if __name__ == "__main__":

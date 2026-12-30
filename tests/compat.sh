@@ -3,6 +3,7 @@
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+python3 "$here/tests/gpu-reports.py"
 python3 -m py_compile "$here/bin/test-game"
 python3 - "$here/bin/test-game" "$t" <<'PY'
 import importlib.util, json
