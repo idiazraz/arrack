@@ -7,6 +7,7 @@ Each game has a folder, `steamapps/compatdata/<appid>/`, inside your Steam folde
 |---|---|
 | `ARRACK_CPUS=0` | shows the game all processor threads (normally at most 12) |
 | `ARRACK_ALT_TAB=0` | leaves Alt+Tab to the game |
+| `ARRACK_SCREEN=2560x1440` | shows the game a main screen this wide while the Mac keeps its own display mode, so a scaled (HiDPI) desktop and the other monitors stay as they are; choose borderless in the game. macOS scales the picture to fit, which can look slightly softer than the panel's native mode |
 | `ARRACK_GPU_LOG=1` | writes failed graphics work to the log |
 | `WINEMSYNC=0` | turns off fast sync (needs the msync patch to matter) |
 | `ARRACK_ENGINE=/path/to/engine` | picks a specific engine (for example `engine/run` or `engine/dx12`) instead of the automatic default |

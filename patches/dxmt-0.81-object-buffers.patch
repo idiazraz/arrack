@@ -1,0 +1,397 @@
+--- a/src/airconv/air_signature.cpp
++++ b/src/airconv/air_signature.cpp
+@@ -17,6 +17,8 @@
+  */
+ 
+ #include "air_signature.hpp"
++#include "llvm/IR/IRBuilder.h"
++#include "llvm/Transforms/Utils/Cloning.h"
+ #include "llvm/ADT/APInt.h"
+ #include "llvm/ADT/STLExtras.h"
+ #include "llvm/IR/Attributes.h"
+@@ -1011,5 +1013,75 @@
+   }
+   return std::make_pair(function, MDTuple::get(context, function_def_tuple));
+ };
++
++auto
++FunctionSignatureBuilder::CreatePackedFunction(
++    std::string name, llvm::LLVMContext &context, llvm::Module &module, uint32_t index
++) -> std::pair<llvm::Function *, llvm::MDNode *> {
++  auto inner = CreateFunction(name + "_unpacked", context, module, 0, true).first;
++  inner->setLinkage(llvm::GlobalValue::InternalLinkage);
++
++  auto location = [](const FunctionInput &input) -> std::optional<uint32_t> {
++    if (auto buffer = std::get_if<ArgumentBindingBuffer>(&input))
++      return buffer->location_index;
++    if (auto buffer = std::get_if<ArgumentBindingIndirectBuffer>(&input))
++      return buffer->location_index;
++    return {};
++  };
++  auto i64 = Type::getInt64Ty(context);
++  auto block = StructType::create(context, {ArrayType::get(i64, index + 1)}, "dxmt_object_arguments");
++
++  auto outer_signature = *this;
++  outer_signature.inputs.clear();
++  for (auto &input : inputs)
++    if (!location(input))
++      outer_signature.inputs.push_back(input);
++  auto block_idx = outer_signature.inputs.size();
++  outer_signature.inputs.push_back(ArgumentBindingBuffer{
++      .buffer_size = {},
++      .location_index = index,
++      .array_size = 0,
++      .memory_access = MemoryAccess::read,
++      .address_space = AddressSpace::constant,
++      .type = MSLWhateverStruct{"object_arguments", block},
++      .arg_name = "object_arguments",
++      .raster_order_group = {}
++  });
++  auto [outer, metadata] = outer_signature.CreateFunction(name, context, module, 0, true);
++
++  llvm::IRBuilder<> builder(llvm::BasicBlock::Create(context, "entry", outer));
++  std::vector<llvm::Value *> args;
++  unsigned next = 0;
++  for (auto &item : enumerate(inputs)) {
++    auto type = inner->getArg(item.index())->getType();
++    auto slot = location(item.value());
++    if (!slot) {
++      args.push_back(outer->getArg(next++));
++      continue;
++    }
++    auto entry = builder.CreateGEP(
++        block, outer->getArg(block_idx), {builder.getInt32(0), builder.getInt32(0), builder.getInt32(*slot)}
++    );
++    if (*slot == index)
++      args.push_back(builder.CreateBitCast(entry, type));
++    else
++      args.push_back(builder.CreateLoad(
++          type, builder.CreateBitCast(entry, type->getPointerTo((uint32_t)AddressSpace::constant))
++      ));
++  }
++  builder.CreateCall(inner, args);
++  builder.CreateRetVoid();
++  return {inner, metadata};
++}
++
++void
++FinishPackedFunction(llvm::Function *function) {
++  // Not left to the always-inline pass: that one adds lifetime markers, which Metal doesn't take.
++  llvm::InlineFunctionInfo info;
++  auto result = llvm::InlineFunction(*llvm::cast<llvm::CallInst>(function->user_back()), info, nullptr, false);
++  assert(result.isSuccess());
++  (void)result;
++  function->eraseFromParent();
++}
+ 
+ } // namespace dxmt::air
+\ No newline at end of file
+--- a/src/airconv/air_signature.hpp
++++ b/src/airconv/air_signature.hpp
+@@ -648,6 +648,15 @@
+     uint64_t sign_mask_unused, bool skip_output
+   ) -> std::pair<llvm::Function *, llvm::MDNode *>;
+ 
++  /*
++   * Same inputs, but the real function gets all buffer addresses in one block, bound at `index`:
++   * eight addresses by location index, then the bytes that would be bound at `index` itself.
++   * Fill in the returned function, then call FinishPackedFunction.
++   */
++  auto CreatePackedFunction(
++    std::string name, llvm::LLVMContext &context, llvm::Module &module, uint32_t index
++  ) -> std::pair<llvm::Function *, llvm::MDNode *>;
++
+ private:
+   std::vector<FunctionInput> inputs;
+   std::vector<FunctionOutput> outputs;
+@@ -657,6 +666,8 @@
+   uint32_t max_work_group_size = 0;
+   uint32_t max_mesh_work_group_size = 0;
+ };
++
++void FinishPackedFunction(llvm::Function *function);
+ 
+ inline TextureKind to_air_resource_type(
+   dxmt::shader::common::ResourceType type, bool use_depth = false
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -5,7 +5,7 @@
+ #ifndef __AIRCONV_H
+ #define __AIRCONV_H
+ 
+-#define AIRCONV_VERSION 3204 // 32 with our tessellation fix, so shaders saved without it are not used
++#define AIRCONV_VERSION 3205 // 32 with our tessellation fix, so shaders saved without it are not used
+ 
+ #ifdef __cplusplus
+ #include <string>
+--- a/src/airconv/dxbc_converter_gs.cpp
++++ b/src/airconv/dxbc_converter_gs.cpp
+@@ -607,7 +607,7 @@
+     });
+   }
+ 
+-  auto [function, function_metadata] = func_signature.CreateFunction(name, context, module, 0, true);
++  auto [function, function_metadata] = func_signature.CreatePackedFunction(name, context, module, SM50_BINDING_INDEX_DRAW_PART);
+ 
+   auto entry_bb = llvm::BasicBlock::Create(context, "entry", function);
+   auto epilogue_bb = llvm::BasicBlock::Create(context, "epilogue", function);
+@@ -942,6 +942,7 @@
+ 
+   builder.CreateRetVoid();
+ 
++  air::FinishPackedFunction(function);
+   module.getOrInsertNamedMetadata("air.object")->addOperand(function_metadata);
+   return llvm::Error::success();
+ };
+--- a/src/airconv/dxbc_converter_ts.cpp
++++ b/src/airconv/dxbc_converter_ts.cpp
+@@ -332,7 +332,7 @@
+     });
+   }
+ 
+-  auto [function, function_metadata] = func_signature.CreateFunction(name, context, module, 0, true);
++  auto [function, function_metadata] = func_signature.CreatePackedFunction(name, context, module, SM50_BINDING_INDEX_DRAW_PART);
+ 
+   auto entry_bb_global = llvm::BasicBlock::Create(context, "entry", function);
+   auto vertex_stage_end = llvm::BasicBlock::Create(context, "vertex_end", function);
+@@ -853,6 +853,7 @@
+   air.CreateBarrier(llvm::air::MemFlags::Threadgroup);
+   builder.CreateRetVoid();
+ 
++  air::FinishPackedFunction(function);
+   module.getOrInsertNamedMetadata("air.object")->addOperand(function_metadata);
+   return llvm::Error::success();
+ }
+--- a/src/winemetal/unix/winemetal_unix.c
++++ b/src/winemetal/unix/winemetal_unix.c
+@@ -1,6 +1,7 @@
+ #include <stdatomic.h>
+ #include <dlfcn.h>
+ #import <Cocoa/Cocoa.h>
++#import <objc/runtime.h>
+ #import <ColorSync/ColorSync.h>
+ #import <CoreFoundation/CFRunLoop.h>
+ #import <Metal/Metal.h>
+@@ -892,12 +893,53 @@
+   return STATUS_SUCCESS;
+ }
+ 
++/* Object shaders get every buffer address in one small block. AMD's driver keeps track of which
++ * threadgroups a draw is up to for at most four buffers: with more, every 32 groups start at zero again. */
++struct object_arguments {
++  uint64_t address[SM50_BINDING_INDEX_DRAW_PART];
++  uint32_t draw_part[2];
++  id<MTLBuffer> buffer[SM50_BINDING_INDEX_DRAW_PART];
++  uint64_t base[SM50_BINDING_INDEX_DRAW_PART];
++};
++
++static struct object_arguments *
++get_object_arguments(id<MTLRenderCommandEncoder> encoder) {
++  static const char key;
++  NSMutableData *data = objc_getAssociatedObject(encoder, &key);
++  if (!data) {
++    data = [[NSMutableData alloc] initWithLength:sizeof(struct object_arguments)];
++    objc_setAssociatedObject(encoder, &key, data, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
++    [data release];
++  }
++  return (struct object_arguments *)[data mutableBytes];
++}
++
++static void
++set_object_buffer(id<MTLRenderCommandEncoder> encoder, struct object_arguments *args, id<MTLBuffer> buffer, uint64_t offset, unsigned index) {
++  if (index >= SM50_BINDING_INDEX_DRAW_PART)
++    return;
++  if (args->buffer[index] != buffer) {
++    args->buffer[index] = buffer;
++    args->base[index] = [buffer gpuAddress];
++    if (buffer)
++      [encoder useResource:buffer usage:MTLResourceUsageRead stages:MTLRenderStageObject];
++  }
++  args->address[index] = args->base[index] + offset;
++}
++
++static void
++flush_object_arguments(id<MTLRenderCommandEncoder> encoder, struct object_arguments *args) {
++  [encoder setObjectBytes:args length:offsetof(struct object_arguments, buffer) atIndex:SM50_BINDING_INDEX_DRAW_PART];
++  args->draw_part[0] = args->draw_part[1] = 0;
++}
++
+ static NTSTATUS
+ _MTLRenderCommandEncoder_encodeCommands(void *obj) {
+   struct unixcall_generic_obj_cmd_noret *params = obj;
+   const struct wmtcmd_base *next = params->cmd_head.ptr;
+   id<MTLRenderCommandEncoder> encoder = (id<MTLRenderCommandEncoder>)params->encoder;
+-  uint32_t draw_part[2] = {0, 0};
++  struct object_arguments *object_args = NULL;
++#define OBJECT_ARGS (object_args ? object_args : (object_args = get_object_arguments(encoder)))
+   while (next) {
+     switch ((enum WMTRenderCommandType)next->type) {
+     default:
+@@ -944,12 +986,12 @@
+     }
+     case WMTRenderCommandSetObjectBuffer: {
+       struct wmtcmd_render_setbuffer *body = (struct wmtcmd_render_setbuffer *)next;
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->buffer offset:body->offset atIndex:body->index];
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->buffer, body->offset, body->index);
+       break;
+     }
+     case WMTRenderCommandSetObjectBufferOffset: {
+       struct wmtcmd_render_setbufferoffset *body = (struct wmtcmd_render_setbufferoffset *)next;
+-      [encoder setObjectBufferOffset:body->offset atIndex:body->index];
++      OBJECT_ARGS->address[body->index] = OBJECT_ARGS->base[body->index] + body->offset;
+       break;
+     }
+     case WMTRenderCommandSetFragmentBytes: {
+@@ -1098,7 +1140,8 @@
+     }
+     case WMTRenderCommandDXMTGeometryDraw: {
+       struct wmtcmd_render_dxmt_geometry_draw *body = (struct wmtcmd_render_dxmt_geometry_draw *)next;
+-      [encoder setObjectBufferOffset:body->draw_arguments_offset atIndex:SM50_BINDING_INDEX_DRAW_ARGUMENTS];
++      OBJECT_ARGS->address[SM50_BINDING_INDEX_DRAW_ARGUMENTS] = OBJECT_ARGS->base[SM50_BINDING_INDEX_DRAW_ARGUMENTS] + body->draw_arguments_offset;
++      flush_object_arguments(encoder, OBJECT_ARGS);
+       [encoder drawMeshThreadgroups:MTLSizeMake(body->warp_count, body->instance_count, 1)
+           threadsPerObjectThreadgroup:MTLSizeMake(body->vertex_per_warp, 1, 1)
+             threadsPerMeshThreadgroup:MTLSizeMake(1, 1, 1)];
+@@ -1106,10 +1149,9 @@
+     }
+     case WMTRenderCommandDXMTGeometryDrawIndexed: {
+       struct wmtcmd_render_dxmt_geometry_draw_indexed *body = (struct wmtcmd_render_dxmt_geometry_draw_indexed *)next;
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->index_buffer
+-                        offset:body->index_buffer_offset
+-                       atIndex:SM50_BINDING_INDEX_INDEX_BUFFER];
+-      [encoder setObjectBufferOffset:body->draw_arguments_offset atIndex:SM50_BINDING_INDEX_DRAW_ARGUMENTS];
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->index_buffer, body->index_buffer_offset, SM50_BINDING_INDEX_INDEX_BUFFER);
++      OBJECT_ARGS->address[SM50_BINDING_INDEX_DRAW_ARGUMENTS] = OBJECT_ARGS->base[SM50_BINDING_INDEX_DRAW_ARGUMENTS] + body->draw_arguments_offset;
++      flush_object_arguments(encoder, OBJECT_ARGS);
+       [encoder drawMeshThreadgroups:MTLSizeMake(body->warp_count, body->instance_count, 1)
+           threadsPerObjectThreadgroup:MTLSizeMake(body->vertex_per_warp, 1, 1)
+             threadsPerMeshThreadgroup:MTLSizeMake(1, 1, 1)];
+@@ -1117,47 +1159,38 @@
+     }
+     case WMTRenderCommandDXMTGeometryDrawIndirect: {
+       struct wmtcmd_render_dxmt_geometry_draw_indirect *body = (struct wmtcmd_render_dxmt_geometry_draw_indirect *)next;
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->indirect_args_buffer
+-                        offset:body->indirect_args_offset
+-                       atIndex:SM50_BINDING_INDEX_INDIRECT_ARGUMENTS];
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->indirect_args_buffer, body->indirect_args_offset, SM50_BINDING_INDEX_INDIRECT_ARGUMENTS);
++      flush_object_arguments(encoder, OBJECT_ARGS);
+       [encoder drawMeshThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)body->dispatch_args_buffer
+                                  indirectBufferOffset:body->dispatch_args_offset
+                           threadsPerObjectThreadgroup:MTLSizeMake(body->vertex_per_warp, 1, 1)
+                             threadsPerMeshThreadgroup:MTLSizeMake(1, 1, 1)];
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->imm_draw_arguments
+-                        offset:0
+-                       atIndex:SM50_BINDING_INDEX_DRAW_ARGUMENTS];
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->imm_draw_arguments, 0, SM50_BINDING_INDEX_DRAW_ARGUMENTS);
+       break;
+     }
+     case WMTRenderCommandDXMTGeometryDrawIndexedIndirect: {
+       struct wmtcmd_render_dxmt_geometry_draw_indexed_indirect *body =
+           (struct wmtcmd_render_dxmt_geometry_draw_indexed_indirect *)next;
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->index_buffer
+-                        offset:body->index_buffer_offset
+-                       atIndex:SM50_BINDING_INDEX_INDEX_BUFFER];
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->indirect_args_buffer
+-                        offset:body->indirect_args_offset
+-                       atIndex:SM50_BINDING_INDEX_INDIRECT_ARGUMENTS];
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->index_buffer, body->index_buffer_offset, SM50_BINDING_INDEX_INDEX_BUFFER);
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->indirect_args_buffer, body->indirect_args_offset, SM50_BINDING_INDEX_INDIRECT_ARGUMENTS);
++      flush_object_arguments(encoder, OBJECT_ARGS);
+       [encoder drawMeshThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)body->dispatch_args_buffer
+                                  indirectBufferOffset:body->dispatch_args_offset
+                           threadsPerObjectThreadgroup:MTLSizeMake(body->vertex_per_warp, 1, 1)
+                             threadsPerMeshThreadgroup:MTLSizeMake(1, 1, 1)];
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->imm_draw_arguments
+-                        offset:0
+-                       atIndex:SM50_BINDING_INDEX_DRAW_ARGUMENTS];
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->imm_draw_arguments, 0, SM50_BINDING_INDEX_DRAW_ARGUMENTS);
+       break;
+     }
+     case WMTRenderCommandDXMTDrawPart: {
+       struct wmtcmd_render_dxmt_draw_part *body = (struct wmtcmd_render_dxmt_draw_part *)next;
+-      draw_part[0] = body->first_patch;
+-      draw_part[1] = body->first_instance;
++      OBJECT_ARGS->draw_part[0] = body->first_patch;
++      OBJECT_ARGS->draw_part[1] = body->first_instance;
+       break;
+     }
+     case WMTRenderCommandDXMTTessellationMeshDraw: {
+       struct wmtcmd_render_dxmt_tessellation_mesh_draw *body = (struct wmtcmd_render_dxmt_tessellation_mesh_draw *)next;
+-      [encoder setObjectBufferOffset:body->draw_arguments_offset atIndex:SM50_BINDING_INDEX_DRAW_ARGUMENTS];
+-      [encoder setObjectBytes:draw_part length:sizeof(draw_part) atIndex:SM50_BINDING_INDEX_DRAW_PART];
+-      draw_part[0] = draw_part[1] = 0;
++      OBJECT_ARGS->address[SM50_BINDING_INDEX_DRAW_ARGUMENTS] = OBJECT_ARGS->base[SM50_BINDING_INDEX_DRAW_ARGUMENTS] + body->draw_arguments_offset;
++      flush_object_arguments(encoder, OBJECT_ARGS);
+       [encoder drawMeshThreadgroups:MTLSizeMake(body->patch_per_mesh_instance, body->instance_count, 1)
+           threadsPerObjectThreadgroup:MTLSizeMake(body->threads_per_patch, body->patch_per_group, 1)
+             threadsPerMeshThreadgroup:MTLSizeMake(32, 1, 1)];
+@@ -1166,12 +1199,9 @@
+     case WMTRenderCommandDXMTTessellationMeshDrawIndexed: {
+       struct wmtcmd_render_dxmt_tessellation_mesh_draw_indexed *body =
+           (struct wmtcmd_render_dxmt_tessellation_mesh_draw_indexed *)next;
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->index_buffer
+-                        offset:body->index_buffer_offset
+-                       atIndex:SM50_BINDING_INDEX_INDEX_BUFFER];
+-      [encoder setObjectBufferOffset:body->draw_arguments_offset atIndex:SM50_BINDING_INDEX_DRAW_ARGUMENTS];
+-      [encoder setObjectBytes:draw_part length:sizeof(draw_part) atIndex:SM50_BINDING_INDEX_DRAW_PART];
+-      draw_part[0] = draw_part[1] = 0;
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->index_buffer, body->index_buffer_offset, SM50_BINDING_INDEX_INDEX_BUFFER);
++      OBJECT_ARGS->address[SM50_BINDING_INDEX_DRAW_ARGUMENTS] = OBJECT_ARGS->base[SM50_BINDING_INDEX_DRAW_ARGUMENTS] + body->draw_arguments_offset;
++      flush_object_arguments(encoder, OBJECT_ARGS);
+       [encoder drawMeshThreadgroups:MTLSizeMake(body->patch_per_mesh_instance, body->instance_count, 1)
+           threadsPerObjectThreadgroup:MTLSizeMake(body->threads_per_patch, body->patch_per_group, 1)
+             threadsPerMeshThreadgroup:MTLSizeMake(32, 1, 1)];
+@@ -1180,38 +1210,26 @@
+ 
+     case WMTRenderCommandDXMTTessellationMeshDrawIndirect: {
+       struct wmtcmd_render_dxmt_tessellation_mesh_draw_indirect *body = (struct wmtcmd_render_dxmt_tessellation_mesh_draw_indirect *)next;
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->indirect_args_buffer
+-                        offset:body->indirect_args_offset
+-                       atIndex:SM50_BINDING_INDEX_INDIRECT_ARGUMENTS];
+-      [encoder setObjectBytes:draw_part length:sizeof(draw_part) atIndex:SM50_BINDING_INDEX_DRAW_PART];
+-      draw_part[0] = draw_part[1] = 0;
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->indirect_args_buffer, body->indirect_args_offset, SM50_BINDING_INDEX_INDIRECT_ARGUMENTS);
++      flush_object_arguments(encoder, OBJECT_ARGS);
+       [encoder drawMeshThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)body->dispatch_args_buffer
+                                  indirectBufferOffset:body->dispatch_args_offset
+                           threadsPerObjectThreadgroup:MTLSizeMake(body->threads_per_patch, body->patch_per_group, 1)
+                             threadsPerMeshThreadgroup:MTLSizeMake(32, 1, 1)];
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->imm_draw_arguments
+-                        offset:0
+-                       atIndex:SM50_BINDING_INDEX_DRAW_ARGUMENTS];
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->imm_draw_arguments, 0, SM50_BINDING_INDEX_DRAW_ARGUMENTS);
+       break;
+     }
+     case WMTRenderCommandDXMTTessellationMeshDrawIndexedIndirect: {
+       struct wmtcmd_render_dxmt_tessellation_mesh_draw_indexed_indirect *body =
+           (struct wmtcmd_render_dxmt_tessellation_mesh_draw_indexed_indirect *)next;
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->index_buffer
+-                        offset:body->index_buffer_offset
+-                       atIndex:SM50_BINDING_INDEX_INDEX_BUFFER];
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->indirect_args_buffer
+-                        offset:body->indirect_args_offset
+-                       atIndex:SM50_BINDING_INDEX_INDIRECT_ARGUMENTS];
+-      [encoder setObjectBytes:draw_part length:sizeof(draw_part) atIndex:SM50_BINDING_INDEX_DRAW_PART];
+-      draw_part[0] = draw_part[1] = 0;
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->index_buffer, body->index_buffer_offset, SM50_BINDING_INDEX_INDEX_BUFFER);
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->indirect_args_buffer, body->indirect_args_offset, SM50_BINDING_INDEX_INDIRECT_ARGUMENTS);
++      flush_object_arguments(encoder, OBJECT_ARGS);
+       [encoder drawMeshThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)body->dispatch_args_buffer
+                                  indirectBufferOffset:body->dispatch_args_offset
+                           threadsPerObjectThreadgroup:MTLSizeMake(body->threads_per_patch, body->patch_per_group, 1)
+                             threadsPerMeshThreadgroup:MTLSizeMake(32, 1, 1)];
+-      [encoder setObjectBuffer:(id<MTLBuffer>)body->imm_draw_arguments
+-                        offset:0
+-                       atIndex:SM50_BINDING_INDEX_DRAW_ARGUMENTS];
++      set_object_buffer(encoder, OBJECT_ARGS, (id<MTLBuffer>)body->imm_draw_arguments, 0, SM50_BINDING_INDEX_DRAW_ARGUMENTS);
+       break;
+     }
+     case WMTRenderCommandUpdateFence: {
+@@ -1257,6 +1275,7 @@
+     next = next->next.ptr;
+   }
+   return STATUS_SUCCESS;
++#undef OBJECT_ARGS
+ }
+ 
+ static NTSTATUS

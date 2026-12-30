@@ -17,12 +17,12 @@ fi
 appid_cur="${SteamAppId:-${STEAM_COMPAT_APP_ID:-0}}"
 if [ "${ARRACK_NO_PROFILE:-0}" != 1 ] && [ -x "$root/bin/arrack-profile" ] && [ "$appid_cur" != 0 ]; then
     while IFS= read -r l || [ -n "$l" ]; do
-        case "$l" in ARRACK_[A-Z]*=*|DXMT_[A-Z]*=*|WINEMSYNC=*|MTL_HUD_ENABLED=*) export "$l" ;; esac
+        case "$l" in ARRACK_[A-Z]*=*|DXMT_[A-Z]*=*|WINEMSYNC=*|MTL_[A-Z]*=*) export "$l" ;; esac
     done < <("$root/bin/arrack-profile" "$appid_cur" 2>/dev/null || true)
 fi
 # Settings for one game: NAME=value lines in a file called "settings" next to its prefix.
 if [ -f "$STEAM_COMPAT_DATA_PATH/settings" ]; then
-    while IFS= read -r l || [ -n "$l" ]; do case "$l" in ARRACK_[A-Z]*=*|DXMT_[A-Z]*=*|WINEMSYNC=*|MTL_HUD_ENABLED=*) export "$l" ;; esac; done < "$STEAM_COMPAT_DATA_PATH/settings"
+    while IFS= read -r l || [ -n "$l" ]; do case "$l" in ARRACK_[A-Z]*=*|DXMT_[A-Z]*=*|WINEMSYNC=*|MTL_[A-Z]*=*) export "$l" ;; esac; done < "$STEAM_COMPAT_DATA_PATH/settings"
 fi
 # Before a game's first start, Steam asks for its install script to be run with a Windows program
 # that Steam for Mac doesn't include. Ours does the job.

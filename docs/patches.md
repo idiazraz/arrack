@@ -3,18 +3,27 @@
 | Patch | For | What it does |
 |---|---|---|
 | `dxmt-0.81-split-tessellation.patch` | DXMT v0.81 | see below |
-| `dxmt-0.81-dx12.patch` | DXMT v0.81, after the one above | [DirectX 12](dx12.md) on AMD cards, experimental |
+| `dxmt-0.81-empty-slots.patch` | DXMT v0.81 | a shader that reads a texture or buffer the game never set gets zeros instead of a bad address, which could reset the graphics card |
+| `dxmt-0.81-object-buffers.patch` | DXMT v0.81 | hands tessellation and geometry shaders all their data in one buffer: AMD's driver loses parts of the picture when a Metal object shader uses more than four (fixes the missing ground in World of Tanks) |
+| `dxmt-0.81-missing-outputs.patch` | DXMT v0.81 | draws shapes whose pixel shader reads a value the vertex shader never wrote (fixes holes in the World of Tanks menu) |
+| `dxmt-0.81-depth-bias.patch` | DXMT v0.81 | gives a depth offset its real size on 24-bit depth buffers, where it came out up to a thousand times too small (fixes the grey outlines around tanks in World of Tanks) |
+| `dxmt-0.81-shared-edges.patch` | DXMT v0.81 | keeps adjacent terrain patches aligned and limits mesh work per direct draw on AMD to prevent missing triangles |
+| `dxmt-0.81-terrain-batches.patch` | DXMT v0.81 | batches more World of Tanks terrain per draw when the matching shaders and their shared dynamic buffer confirm a detail factor of 1 to 5. For the known 25 m grid, batches grow from 52 groups near the camera to 96 or 128 farther away. This changes only draw boundaries. Unrecognized shaders keep the conservative limit. |
+| `dxmt-0.81-dx12.patch` | DXMT v0.81, after the ones above | [DirectX 12](dx12.md) on AMD cards, experimental |
 | `wine-11.23-darwin-msync.patch` | Wine 11.23 | Windows sync objects in shared memory (from Blacksmith) |
 | `wine-11.23-display-lock.patch` | Wine 11.23 | fixes a deadlock when a game changes displays |
 | `wine-11.23-wow64-ss.patch` | Wine 11.23 | restores the 32-bit stack selector after macOS OpenGL calls (fixes Metal Gear Rising) |
 | `wine-11.23-winemac-crossover.patch` | Wine 11.23 | uncaptures fullscreen displays for macOS permission dialogs and adds prefix-scoped external quit (adapted from CrossOver 26.2.0, LGPL-2.1-or-later) |
 | `wine-11.23-capture-one-display.patch` | Wine 11.23 | a game that changes the resolution takes over only its own screen, so other monitors stay on |
 | `wine-11.23-direct-syscall.patch` | Wine 11.23 | restores the thread register after a game makes a Windows system call directly (upstream Wine has the same line; gets Metal Gear Solid V to its title screen) |
+| `wine-11.23-winemac-lock-order.patch` | Wine 11.23 | fixes a deadlock between the window and display locks |
+| `wine-11.23-winemac-alt-tab.patch` | Wine 11.23 | a full-screen game comes back after switching to another app instead of freezing |
+| `wine-11.23-winemac-screen-size.patch` | Wine 11.23 | `ARRACK_SCREEN=2560x1440`: the game sees a screen of that size and macOS fits the picture, so the display keeps its own scaling and no monitor goes black |
 
 The DXMT patch has grown past its name:
 
 - splits tessellated draws into small parts: AMD cards mix up the pieces, or stop responding, when one draw makes too much
-  geometry. On a Radeon RX 6800 XT, 1024 groups at once gave up to 29% wrong pixels, 64 give none. Each part is told where it
+  geometry. On the Radeon RX 6800 XT, the default limit budgets 1024 mesh groups per direct draw. Each part is told where it
   starts, so vertex, patch and instance numbers stay right
 - tessellated ground can be split up to 16 times per edge on AMD cards, as in DXMT itself; an earlier version of this patch stopped at 5
 - tessellated patches a game hides (a detail of zero, or not a number) stay hidden

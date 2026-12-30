@@ -1,0 +1,229 @@
+--- a/src/airconv/airconv_context.cpp
++++ b/src/airconv/airconv_context.cpp
+@@ -1,6 +1,8 @@
+ #include "llvm/IR/Constants.h"
+ #include "llvm/IR/DerivedTypes.h"
+ #include "llvm/IR/IRBuilder.h"
++#include "llvm/IR/InstIterator.h"
++#include "llvm/IR/Instructions.h"
+ #include "llvm/IR/LLVMContext.h"
+ #include "llvm/IR/Metadata.h"
+ #include "llvm/IR/Module.h"
+@@ -163,7 +165,7 @@
+ }
+ 
+ template<size_t N>
+-void linkShader(llvm::Module &M, const unsigned char (&bitcode)[N]) {
++void linkShader(llvm::Module &M, const unsigned char (&bitcode)[N], void (*adjust)(llvm::Module &) = nullptr) {
+   auto buffer = MemoryBuffer::getMemBufferCopy(StringRef((const char *)bitcode, N));
+   Expected<std::unique_ptr<Module>> modOrErr = parseBitcodeFile(buffer->getMemBufferRef(), M.getContext());
+ 
+@@ -182,9 +184,27 @@
+   removeNamedMetadata(*module, "llvm.ident");
+   removeNamedMetadata(*module, "llvm.module.flags");
+ 
++  if (adjust)
++    adjust(*module);
++
+   llvm::Linker::linkModules(M, std::move(module), Linker::LinkOnlyNeeded);
+ };
+ 
++// The same change as in get_domain_point() of air_tessellation.metal, for builds that use the
++// precompiled shaders of the release: clear the lowest bit of `ratio` before `1 - ratio`.
++static void
++matchSharedEdges(llvm::Module &M) {
++  for (auto &F : M) {
++    if (!F.getName().contains("get_domain_point"))
++      continue;
++    for (auto &I : instructions(F)) {
++      auto one = I.getOpcode() == Instruction::Sub ? dyn_cast<ConstantInt>(I.getOperand(0)) : nullptr;
++      if (one && one->equalsInt(0x10000) && I.hasOneUse() && isa<SelectInst>(I.user_back()))
++        I.setOperand(1, BinaryOperator::CreateAnd(I.getOperand(1), ConstantInt::get(I.getType(), ~1u), "", &I));
++    }
++  }
++}
++
+ void
+ linkMSAD(llvm::Module &M) {
+   linkShader(M, air_msad);
+@@ -197,7 +217,7 @@
+ 
+ void
+ linkTessellation(llvm::Module &M) {
+-  linkShader(M, air_tessellation);
++  linkShader(M, air_tessellation, matchSharedEdges);
+ }
+ 
+ } // namespace dxmt
+\ No newline at end of file
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -5,7 +5,7 @@
+ #ifndef __AIRCONV_H
+ #define __AIRCONV_H
+ 
+-#define AIRCONV_VERSION 3205 // 32 with our tessellation fix, so shaders saved without it are not used
++#define AIRCONV_VERSION 3206 // 32 with our tessellation fix, so shaders saved without it are not used
+ 
+ #ifdef __cplusplus
+ #include <string>
+--- a/src/airconv/shaders/air_tessellation.metal
++++ b/src/airconv/shaders/air_tessellation.metal
+@@ -622,7 +622,9 @@
+   if (real_factor == 0)
+     return to_float(min(left, right)); // very edge case...
+   ushort tid_ref = real_factor - tid;
+-  fxp32 ratio = place_in_1d<partition>(min(tid, tid_ref), factor);
++  // mix() drops the lowest bit. Clear it before mirroring, or the patch on the other side of a
++  // shared edge, which walks it the other way, gets slightly different points and leaves pinholes.
++  fxp32 ratio = place_in_1d<partition>(min(tid, tid_ref), factor) & ~1u;
+   ratio = select(ratio, fxp32_1 - ratio, tid_ref < tid);
+   return to_float(mix(left, right, ratio));
+ }
+--- a/src/d3d11/d3d11_pipeline.hpp
++++ b/src/d3d11/d3d11_pipeline.hpp
+@@ -44,6 +44,7 @@
+   WMT::RenderPipelineState PipelineState;
+   uint32_t NumControlPointOutputElement;
+   uint32_t ThreadsPerPatch;
++  uint32_t MaxPiecesPerPatch;
+ };
+ 
+ namespace std {
+--- a/src/d3d11/d3d11_pipeline_ts.cpp
++++ b/src/d3d11/d3d11_pipeline_ts.cpp
+@@ -72,6 +72,13 @@
+       );
+     }
+ 
++    // The most mesh threadgroups one patch can need, for quads. Triangles need fewer.
++    // The factor may be rounded up to an odd number or a power of two.
++    uint32_t rounded_factor = 1;
++    while (rounded_factor < hull_reflection.Tessellator.MaxFactor + 1)
++      rounded_factor <<= 1;
++    max_pieces_per_patch_ = std::min(rounded_factor, max_potential_factor) + 1;
++
+     VertexHullShader =
+         pDesc->HullShader->get_shader(ShaderVariantTessellationVertexHull{
+             pDesc->InputLayout,
+@@ -96,7 +103,7 @@
+   void GetPipeline(MTL_COMPILED_TESSELLATION_MESH_PIPELINE *pPipeline) final {
+     ready_.wait(false, std::memory_order_acquire);
+     *pPipeline = {state_rasterization_, hull_reflection.NumOutputElement,
+-                  hull_reflection.ThreadsPerPatch};
++                  hull_reflection.ThreadsPerPatch, max_pieces_per_patch_};
+   }
+ 
+   ThreadpoolWork *RunThreadpoolWork() {
+@@ -206,6 +213,7 @@
+   UINT SampleCount;
+ 
+   MTL_SHADER_REFLECTION hull_reflection;
++  uint32_t max_pieces_per_patch_;
+ 
+   CompiledShader *VertexHullShader;
+   CompiledShader *PixelShader;
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1466,6 +1466,15 @@
+     });
+   }
+ 
++  // AMD drops mesh threadgroups when one draw makes more than 1024 of them. Measured on an
++  // RX 6800 XT with tests/cracks.c: the limit is the same at every detail level.
++  static uint64_t
++  MaxTessellationGroups(uint64_t MaxObjectThreadgroups, uint32_t MaxPiecesPerGroup) {
++    if (MaxObjectThreadgroups == -1ull)
++      return -1ull;
++    return std::clamp<uint64_t>(1024 / std::max(MaxPiecesPerGroup, 1u), 1, MaxObjectThreadgroups);
++  }
++
+   // Encodes a tessellation draw in parts of at most `Limit` object threadgroups. AMD GPUs mix up
+   // vertex data, or hang, when one draw makes too much geometry. Splits by instance,
+   // and by patch when one instance is too large.
+@@ -1490,7 +1499,7 @@
+     if (!PatchCountPerInstance || !InstanceCount)
+       return;
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_ARGUMENTS), 32);
+-    auto max_threadgroups = max_tessellation_threadgroups_;
++    auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=](ArgumentEncodingContext &enc) {
+       DXMT_DRAW_ARGUMENTS *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_ARGUMENTS>(draw_arguments_offset);
+       draw_argument->StartVertex = StartVertexLocation;
+@@ -1502,7 +1511,8 @@
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+       SplitTessellationDraw(
+-          PatchCountPerInstance, InstanceCount, PatchPerGroup, max_threadgroups,
++          PatchCountPerInstance, InstanceCount, PatchPerGroup,
++          MaxTessellationGroups(max_object_threadgroups, enc.tess_max_pieces_per_patch * PatchPerGroup),
+           [&](uint32_t patch, uint32_t instance, uint32_t groups, uint32_t instances) {
+             auto &part = enc.encodeRenderCommand<wmtcmd_render_dxmt_draw_part>();
+             part.type = WMTRenderCommandDXMTDrawPart;
+@@ -1530,7 +1540,7 @@
+     if (!PatchCountPerInstance || !InstanceCount)
+       return;
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
+-    auto max_threadgroups = max_tessellation_threadgroups_;
++    auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=](ArgumentEncodingContext &enc) {
+       DXMT_DRAW_INDEXED_ARGUMENTS *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(draw_arguments_offset);
+       draw_argument->BaseVertex = BaseVertexLocation;
+@@ -1546,7 +1556,8 @@
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+       SplitTessellationDraw(
+-          PatchCountPerInstance, InstanceCount, PatchPerGroup, max_threadgroups,
++          PatchCountPerInstance, InstanceCount, PatchPerGroup,
++          MaxTessellationGroups(max_object_threadgroups, enc.tess_max_pieces_per_patch * PatchPerGroup),
+           [&](uint32_t patch, uint32_t instance, uint32_t groups, uint32_t instances) {
+             auto &part = enc.encodeRenderCommand<wmtcmd_render_dxmt_draw_part>();
+             part.type = WMTRenderCommandDXMTDrawPart;
+@@ -1789,7 +1800,7 @@
+     UINT NumControlPoint, ID3D11Buffer *pBufferForArgs, UINT AlignedByteOffsetForArgs
+   ) {
+     // Not split, because the size is only known on the GPU: larger draws are left out.
+-    auto max_object_threadgroups = std::max<uint64_t>(max_tessellation_threadgroups_, 128);
++    auto max_object_threadgroups = max_tessellation_threadgroups_;
+     if (auto bindable = GetResourceCommon(pBufferForArgs)) {
+       EmitOP([=, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
+         auto [buffer, buffer_offset] = enc.access<PipelineStage::Vertex>(
+@@ -1826,7 +1837,7 @@
+   ) {
+     auto IndexBufferOffset = state_.InputAssembler.IndexBufferOffset;
+     // Not split, because the size is only known on the GPU: larger draws are left out.
+-    auto max_object_threadgroups = std::max<uint64_t>(max_tessellation_threadgroups_, 128);
++    auto max_object_threadgroups = max_tessellation_threadgroups_;
+ 
+     if (auto bindable = GetResourceCommon(pBufferForArgs)) {
+       EmitOP([=, ArgBuffer = bindable->buffer()](ArgumentEncodingContext &enc) {
+@@ -4809,6 +4820,7 @@
+       pso->GetPipeline(&GraphicsPipeline); // may block
+       enc.tess_num_output_control_point_element = GraphicsPipeline.NumControlPointOutputElement;
+       enc.tess_threads_per_patch = GraphicsPipeline.ThreadsPerPatch;
++      enc.tess_max_pieces_per_patch = GraphicsPipeline.MaxPiecesPerPatch;
+       enc.currentRenderEncoder()->pipeline_missing = !GraphicsPipeline.PipelineState;
+       if (!GraphicsPipeline.PipelineState)
+         return;
+@@ -5334,9 +5346,8 @@
+     default_depth_stencil_state->Release();
+ 
+     max_object_threadgroups_ = m_parent->GetDXMTDevice().maxObjectThreadgroups();
+-    // How much goes wrong depends on how much geometry one draw makes. On an RX 6800 XT, 512 is
+-    // fine at factor 5 and 1024 is not; at factor 16, 128 is fine and 256 is not. See tests/tess.c.
+-    max_tessellation_threadgroups_ = std::min<uint64_t>(max_object_threadgroups_, max_object_threadgroups_ == -1ull ? -1ull : 64);
++    // Indirect draws are not split, so larger ones than this are left out.
++    max_tessellation_threadgroups_ = max_object_threadgroups_ == -1ull ? -1ull : 128;
+   }
+ };
+ 
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -859,6 +859,7 @@
+ 
+   uint32_t tess_num_output_control_point_element;
+   uint32_t tess_threads_per_patch;
++  uint32_t tess_max_pieces_per_patch;
+ 
+ private:
+   // Declared ahead of the command helpers below, which build their pipelines through this context

@@ -1,0 +1,873 @@
+--- a/src/airconv/airconv_public.h
++++ b/src/airconv/airconv_public.h
+@@ -5,7 +5,7 @@
+ #ifndef __AIRCONV_H
+ #define __AIRCONV_H
+ 
+-#define AIRCONV_VERSION 3202 // 32 with our tessellation fix, so shaders saved without it are not used
++#define AIRCONV_VERSION 3204 // 32 with our tessellation fix, so shaders saved without it are not used
+ 
+ #ifdef __cplusplus
+ #include <string>
+@@ -48,8 +48,18 @@
+   MTL_SM50_SHADER_ARGUMENT_TEXTURE_ARRAY = 1 << 6,
+   MTL_SM50_SHADER_ARGUMENT_READ_ACCESS = 1 << 10,
+   MTL_SM50_SHADER_ARGUMENT_WRITE_ACCESS = 1 << 11,
++  /** bits 12-15: the MTLTextureType the shader declares, to pick a blank texture for an empty slot */
++  MTL_SM50_SHADER_ARGUMENT_TEXTURE_TYPE_SHIFT = 12,
++  /** the shader declares a depth texture */
++  MTL_SM50_SHADER_ARGUMENT_TEXTURE_DEPTH = 1 << 16,
+ };
+ 
++/**
++Metadata of an empty texture slot: one layer and a minimum LOD of -0.0, which no real view has. It points at a blank
++texture, and size queries give 0.
++*/
++#define MTL_SM50_NULL_TEXTURE_METADATA 0x180000000ull
++
+ struct MTL_SM50_SHADER_ARGUMENT {
+   SM50BindingType Type;
+   /**
+@@ -248,6 +258,7 @@
+ enum SM50_SHADER_FLAG {
+   SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO = 1 << 0,
+   SM50_SHADER_FLAG_DEFUSE_FMA = 1 << 1,
++  SM50_SHADER_FLAG_CHECK_ADDRESSES = 1 << 2,
+ };
+ 
+ struct SM50_SHADER_COMMON_DATA {
+--- a/src/airconv/dxbc_binding_sm50.cpp
++++ b/src/airconv/dxbc_binding_sm50.cpp
+@@ -20,6 +20,24 @@
+     return AIR.builder.CreateLoad(TyStruct->getElementType(Index), AIR.builder.CreateStructGEP(TyStruct, Arg, Index));
+   };
+ 
++  // Something that can always be read, for when an address can't be right: the start of the table itself.
++  llvm::Value *
++  CheckedAddress(llvm::air::AIRBuilder &AIR, uint32_t TableIndex, llvm::Value *Address, llvm::Value *Valid) {
++    if (!Valid)
++      return Address;
++    auto &ir = AIR.builder;
++    auto Table = ir.CreatePtrToInt(ir.GetInsertBlock()->getParent()->getArg(TableIndex), ir.getInt64Ty());
++    return ir.CreateSelect(Valid, Address, ir.CreateIntToPtr(Table, Address->getType()));
++  }
++
++  BufferDescriptor
++  CheckedBuffer(llvm::air::AIRBuilder &AIR, llvm::Value *Address, llvm::Value *Length, uint32_t Stride, bool Coherent) {
++    auto Valid = AIR.CreateAddressCheck(Address);
++    if (Valid)
++      Length = AIR.builder.CreateSelect(Valid, Length, llvm::Constant::getNullValue(Length->getType()));
++    return BufferDescriptor{CheckedAddress(AIR, BindingTableIndex, Address, Valid), Length, Stride, Coherent};
++  }
++
+   virtual llvm::Optional<ConstantBufferDescriptor>
+   GetConstantBuffer(llvm::air::AIRBuilder &Builder, RangeId Range, llvm::Value *Index) {
+     if (~ConstantBufferTableIndex == 0)
+@@ -28,7 +46,9 @@
+     if (Iter == ConstantBuffers.end())
+       return {};
+     auto Pointer = GetArgument(Builder, ConstantBufferTableIndex, Iter->second.arg_index);
+-    return ConstantBufferDescriptor{Pointer, nullptr};
++    return ConstantBufferDescriptor{
++        CheckedAddress(Builder, ConstantBufferTableIndex, Pointer, Builder.CreateAddressCheck(Pointer)), nullptr
++    };
+   }
+ 
+   virtual llvm::Optional<SamplerDescriptor>
+@@ -101,7 +121,7 @@
+       return {};
+     auto Handle = GetArgument(Builder, BindingTableIndex, Iter->second.arg_index);
+     auto Metadata = GetArgument(Builder, BindingTableIndex, Iter->second.arg_metadata_index);
+-    return BufferDescriptor{Handle, Metadata, Iter->second.structure_stride, false};
++    return CheckedBuffer(Builder, Handle, Metadata, Iter->second.structure_stride, false);
+   }
+ 
+   virtual llvm::Optional<BufferDescriptor>
+@@ -115,7 +135,7 @@
+       return {};
+     auto Handle = GetArgument(Builder, BindingTableIndex, Iter->second.arg_index);
+     auto Metadata = GetArgument(Builder, BindingTableIndex, Iter->second.arg_metadata_index);
+-    return BufferDescriptor{Handle, Metadata, Iter->second.structure_stride, Iter->second.global_coherent};
++    return CheckedBuffer(Builder, Handle, Metadata, Iter->second.structure_stride, Iter->second.global_coherent);
+   }
+   virtual llvm::Optional<CounterDescriptor>
+   GetUAVCounter(llvm::air::AIRBuilder &Builder, RangeId Range, llvm::Value *Index) {
+--- a/src/airconv/dxbc_converter.cpp
++++ b/src/airconv/dxbc_converter.cpp
+@@ -34,6 +34,46 @@
+ 
+ namespace dxmt::dxbc {
+ 
++/** What an empty slot needs to look like: see MTL_SM50_SHADER_ARGUMENT_TEXTURE_TYPE_SHIFT. */
++static MTL_SM50_SHADER_ARGUMENT_FLAG
++TextureTypeFlags(shader::common::ResourceType type, bool depth) {
++  using shader::common::ResourceType;
++  uint32_t metal_type = 0;
++  switch (type) {
++  case ResourceType::Texture1D: // 1D textures are lowered to 2D
++  case ResourceType::Texture2D:
++    metal_type = 2;
++    break;
++  case ResourceType::Texture1DArray:
++  case ResourceType::Texture2DArray:
++    metal_type = 3;
++    break;
++  case ResourceType::Texture2DMultisampled:
++    metal_type = 4;
++    break;
++  case ResourceType::TextureCube:
++    metal_type = 5;
++    break;
++  case ResourceType::TextureCubeArray:
++    metal_type = 6;
++    break;
++  case ResourceType::Texture3D:
++    metal_type = 7;
++    break;
++  case ResourceType::Texture2DMultisampledArray:
++    metal_type = 8;
++    break;
++  case ResourceType::TextureBuffer:
++    metal_type = 9;
++    break;
++  case ResourceType::NonApplicable:
++    return (MTL_SM50_SHADER_ARGUMENT_FLAG)0;
++  }
++  return (MTL_SM50_SHADER_ARGUMENT_FLAG
++  )(metal_type << MTL_SM50_SHADER_ARGUMENT_TEXTURE_TYPE_SHIFT |
++    (depth ? MTL_SM50_SHADER_ARGUMENT_TEXTURE_DEPTH : 0));
++}
++
+ inline dxmt::shader::common::ResourceType
+ to_shader_resource_type(microsoft::D3D10_SB_RESOURCE_DIMENSION dim) {
+   switch (dim) {
+@@ -387,6 +427,7 @@
+       {
+           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
+           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
++          .checkAddresses = bool(shader_flags & SM50_SHADER_FLAG_CHECK_ADDRESSES),
+       },
+       builder, nulldbg
+   );
+@@ -510,6 +551,7 @@
+       {
+           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
+           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
++          .checkAddresses = bool(shader_flags & SM50_SHADER_FLAG_CHECK_ADDRESSES),
+       },
+       builder, nulldbg
+   );
+@@ -675,6 +717,7 @@
+       {
+           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
+           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
++          .checkAddresses = bool(shader_flags & SM50_SHADER_FLAG_CHECK_ADDRESSES),
+       },
+       builder, nulldbg
+   );
+@@ -1083,6 +1126,7 @@
+         break;
+       }
+     }
++    flags |= TextureTypeFlags(srv.resource_type, srv.compared);
+     if (srv.read || srv.sampled || srv.compared) {
+       flags |= MTL_SM50_SHADER_ARGUMENT_READ_ACCESS;
+     }
+@@ -1147,6 +1191,7 @@
+         break;
+       }
+     }
++    flags |= TextureTypeFlags(uav.resource_type, false);
+     if (uav.read) {
+       flags |= MTL_SM50_SHADER_ARGUMENT_READ_ACCESS;
+     }
+--- a/src/airconv/dxbc_converter_gs.cpp
++++ b/src/airconv/dxbc_converter_gs.cpp
+@@ -180,6 +180,7 @@
+       {
+           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
+           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
++          .checkAddresses = bool(shader_flags & SM50_SHADER_FLAG_CHECK_ADDRESSES),
+       },
+       builder, nulldbg
+   );
+@@ -616,6 +617,7 @@
+       {
+           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
+           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
++          .checkAddresses = bool(shader_flags & SM50_SHADER_FLAG_CHECK_ADDRESSES),
+       },
+       builder, nulldbg
+   );
+--- a/src/airconv/dxbc_converter_ts.cpp
++++ b/src/airconv/dxbc_converter_ts.cpp
+@@ -342,6 +342,7 @@
+       {
+           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
+           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
++          .checkAddresses = bool(shader_flags & SM50_SHADER_FLAG_CHECK_ADDRESSES),
+       },
+       builder, nulldbg
+   );
+@@ -999,6 +1000,7 @@
+       {
+           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
+           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
++          .checkAddresses = bool(shader_flags & SM50_SHADER_FLAG_CHECK_ADDRESSES),
+       },
+       builder, nulldbg
+   );
+--- a/src/airconv/nt/air_builder.hpp
++++ b/src/airconv/nt/air_builder.hpp
+@@ -109,6 +109,7 @@
+ public:
+   bool sampleNaNToZero = false;
+   bool defuseFma = false;
++  bool checkAddresses = false;
+ };
+ 
+ class AIRBuilder {
+@@ -119,6 +120,22 @@
+       builder(ir_builder),
+       debug(debug),
+       options(options) {}
++
++  /**
++  Whether a buffer address from a binding table can be real, or null when that isn't checked. Here all buffers are above
++  16 GB, while a table entry that isn't an address (a size, a layer count, an index) is always below. Following such a
++  number is a page fault, and this card doesn't come back from one.
++  */
++  Value *
++  CreateAddressCheck(Value *Address) {
++    if (!options.checkAddresses)
++      return nullptr;
++    if (Address->getType()->isPointerTy())
++      Address = builder.CreatePtrToInt(Address, builder.getInt64Ty());
++    return builder.CreateICmpUGE(
++        builder.CreateTrunc(builder.CreateLShr(Address, 32uLL), builder.getInt32Ty()), builder.getInt32(4)
++    );
++  }
+ 
+   /* Texture Operations */
+ 
+--- a/src/airconv/nt/air_vertex_puller.cpp
++++ b/src/airconv/nt/air_vertex_puller.cpp
+@@ -35,7 +35,8 @@
+   auto pull_vertex = BasicBlock::Create(ir.getContext(), "vertex_pull_start", current->getParent());
+   auto continuation = BasicBlock::Create(ir.getContext(), "vertex_pull_done", current->getParent());
+ 
+-  ir.CreateCondBr(ir.CreateIsNull(BaseAddress), continuation, pull_vertex);
++  auto valid = air.CreateAddressCheck(BaseAddress);
++  ir.CreateCondBr(valid ? valid : ir.CreateIsNotNull(BaseAddress), pull_vertex, continuation);
+   ir.SetInsertPoint(pull_vertex);
+ 
+   auto value = PullVec4Checked(format, BaseAddress, ByteOffset);
+--- a/src/airconv/nt/dxbc_converter_base.cpp
++++ b/src/airconv/nt/dxbc_converter_base.cpp
+@@ -19,6 +19,7 @@
+ #include "dxbc_converter_base.hpp"
+ #include "../dxbc_converter.hpp"
+ #include "air_builder.hpp"
++#include "airconv_public.h"
+ #include "llvm/IR/Constants.h"
+ #include "llvm/IR/DerivedTypes.h"
+ #include "llvm/IR/Instructions.h"
+@@ -2091,11 +2092,11 @@
+ 
+   switch (Tex->Logical) {
+   case Texture::texture1d:
+-    X = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::width, Level);
++    X = CreateTextureQuery(*Tex, Texture::width, Level);
+     break;
+   case Texture::texture1d_array:
+-    X = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::width, Level);
+-    Y = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::array_length, ir.getInt32(0));
++    X = CreateTextureQuery(*Tex, Texture::width, Level);
++    Y = CreateTextureQuery(*Tex, Texture::array_length, ir.getInt32(0));
+     break;
+   case Texture::depth2d:
+   case Texture::texture2d:
+@@ -2103,8 +2104,8 @@
+   case Texture::depthcube:
+   case Texture::depth_2d_ms:
+   case Texture::texture2d_ms:
+-    X = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::width, Level);
+-    Y = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::height, Level);
++    X = CreateTextureQuery(*Tex, Texture::width, Level);
++    Y = CreateTextureQuery(*Tex, Texture::height, Level);
+     break;
+   case Texture::depth2d_array:
+   case Texture::texture2d_array:
+@@ -2112,14 +2113,14 @@
+   case Texture::depthcube_array:
+   case Texture::depth_2d_ms_array:
+   case Texture::texture2d_ms_array:
+-    X = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::width, Level);
+-    Y = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::height, Level);
+-    Z = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::array_length, ir.getInt32(0));
++    X = CreateTextureQuery(*Tex, Texture::width, Level);
++    Y = CreateTextureQuery(*Tex, Texture::height, Level);
++    Z = CreateTextureQuery(*Tex, Texture::array_length, ir.getInt32(0));
+     break;
+   case Texture::texture3d:
+-    X = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::width, Level);
+-    Y = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::height, Level);
+-    Z = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::depth, Level);
++    X = CreateTextureQuery(*Tex, Texture::width, Level);
++    Y = CreateTextureQuery(*Tex, Texture::height, Level);
++    Z = CreateTextureQuery(*Tex, Texture::depth, Level);
+     break;
+   default:
+     return;
+@@ -2135,7 +2136,7 @@
+   case llvm::air::Texture::depth_2d_ms_array:
+     break;
+   default:
+-    MipCount = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::num_mip_levels, ir.getInt32(0));
++    MipCount = CreateTextureQuery(*Tex, Texture::num_mip_levels, ir.getInt32(0));
+     break;
+   }
+ 
+@@ -2188,7 +2189,7 @@
+       SampleCount = air.CreateGetNumSamples();
+     }
+   } else {
+-    SampleCount = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::num_samples, ir.getInt32(0));
++    SampleCount = CreateTextureQuery(*Tex, Texture::num_samples, ir.getInt32(0));
+   }
+ 
+   if (!sample.uint_result) {
+@@ -2217,7 +2218,7 @@
+       SampleCount = air.CreateGetNumSamples();
+     }
+   } else {
+-    SampleCount = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::num_samples, ir.getInt32(0));
++    SampleCount = CreateTextureQuery(*Tex, Texture::num_samples, ir.getInt32(0));
+   }
+ 
+   llvm::Value *Index = LoadOperand(sample.src_sample_index, kMaskComponentX);
+@@ -2261,17 +2262,13 @@
+   auto Index = ir.CreateLShr(LoadOperand(load.src_byte_offset, kMaskComponentX), 2);
+ 
+   if (auto Comp = ComponentFromScalarMask(Mask, Buf->Swizzle); Comp >= 0) {
+-    auto Ptr = CreateGEPInt32WithBoundCheck(Buf.value(), ir.CreateAdd(Index, ir.getInt32(Comp)));
+-    auto ValueInt = Buf->GlobalCoherent ? (llvm::Value *)air.CreateDeviceCoherentLoad(ir.getInt32Ty(), Ptr)
+-                                        : (llvm::Value *)ir.CreateLoad(ir.getInt32Ty(), Ptr, Volatile);
++    auto ValueInt = LoadInt32WithBoundCheck(Buf.value(), ir.CreateAdd(Index, ir.getInt32(Comp)), Volatile);
+     return StoreOperand(load.dst, MaskSwizzle(ValueInt, Mask));
+   }
+ 
+   llvm::Value *ValueVec = llvm::PoisonValue::get(air.getIntTy(4));
+   for (auto [DstComp, _] : EnumerateComponents(MemoryAccessMask(Mask, Buf->Swizzle))) {
+-    auto Ptr = CreateGEPInt32WithBoundCheck(Buf.value(), ir.CreateAdd(Index, ir.getInt32(DstComp)));
+-    auto ValueInt = Buf->GlobalCoherent ? (llvm::Value *)air.CreateDeviceCoherentLoad(ir.getInt32Ty(), Ptr)
+-                                        : (llvm::Value *)ir.CreateLoad(ir.getInt32Ty(), Ptr, Volatile);
++    auto ValueInt = LoadInt32WithBoundCheck(Buf.value(), ir.CreateAdd(Index, ir.getInt32(DstComp)), Volatile);
+     ValueVec = ir.CreateInsertElement(ValueVec, ValueInt, DstComp);
+   }
+   StoreOperand(load.dst, MaskSwizzle(ValueVec, Mask, Buf->Swizzle));
+@@ -2293,17 +2290,13 @@
+   auto Index = ir.CreateAdd(IndexStruct, ir.CreateLShr(LoadOperand(load.src_byte_offset, kMaskComponentX), 2));
+ 
+   if (auto Comp = ComponentFromScalarMask(Mask, Buf->Swizzle); Comp >= 0) {
+-    auto Ptr = CreateGEPInt32WithBoundCheck(Buf.value(), ir.CreateAdd(Index, ir.getInt32(Comp)));
+-    auto ValueInt = Buf->GlobalCoherent ? (llvm::Value *)air.CreateDeviceCoherentLoad(ir.getInt32Ty(), Ptr)
+-                                        : (llvm::Value *)ir.CreateLoad(ir.getInt32Ty(), Ptr, Volatile);
++    auto ValueInt = LoadInt32WithBoundCheck(Buf.value(), ir.CreateAdd(Index, ir.getInt32(Comp)), Volatile);
+     return StoreOperand(load.dst, MaskSwizzle(ValueInt, Mask));
+   }
+ 
+   llvm::Value *ValueVec = llvm::PoisonValue::get(air.getIntTy(4));
+   for (auto [DstComp, _] : EnumerateComponents(MemoryAccessMask(Mask, Buf->Swizzle))) {
+-    auto Ptr = CreateGEPInt32WithBoundCheck(Buf.value(), ir.CreateAdd(Index, ir.getInt32(DstComp)));
+-    auto ValueInt = Buf->GlobalCoherent ? (llvm::Value *)air.CreateDeviceCoherentLoad(ir.getInt32Ty(), Ptr)
+-                                        : (llvm::Value *)ir.CreateLoad(ir.getInt32Ty(), Ptr, Volatile);
++    auto ValueInt = LoadInt32WithBoundCheck(Buf.value(), ir.CreateAdd(Index, ir.getInt32(DstComp)), Volatile);
+     ValueVec = ir.CreateInsertElement(ValueVec, ValueInt, DstComp);
+   }
+   StoreOperand(load.dst, MaskSwizzle(ValueVec, Mask, Buf->Swizzle));
+@@ -2333,11 +2326,9 @@
+   auto Value = LoadOperand(store.src, Buf->Mask);
+ 
+   for (auto [DstComp, _] : EnumerateComponents(Buf->Mask)) {
+-    auto Ptr = CreateGEPInt32WithBoundCheck(Buf.value(), ir.CreateAdd(Index, ir.getInt32(DstComp)));
+-    if (Buf->GlobalCoherent)
+-      air.CreateDeviceCoherentStore(ExtractElement(Value, DstComp), Ptr);
+-    else
+-      ir.CreateStore(ExtractElement(Value, DstComp), Ptr, Volatile);
++    StoreInt32WithBoundCheck(
++        Buf.value(), ir.CreateAdd(Index, ir.getInt32(DstComp)), ExtractElement(Value, DstComp), Volatile
++    );
+   }
+ }
+ 
+@@ -2367,11 +2358,9 @@
+   auto Value = LoadOperand(store.src, Buf->Mask);
+ 
+   for (auto [DstComp, _] : EnumerateComponents(Buf->Mask)) {
+-    auto Ptr = CreateGEPInt32WithBoundCheck(Buf.value(), ir.CreateAdd(Index, ir.getInt32(DstComp)));
+-    if (Buf->GlobalCoherent)
+-      air.CreateDeviceCoherentStore(ExtractElement(Value, DstComp), Ptr);
+-    else
+-      ir.CreateStore(ExtractElement(Value, DstComp), Ptr, Volatile);
++    StoreInt32WithBoundCheck(
++        Buf.value(), ir.CreateAdd(Index, ir.getInt32(DstComp)), ExtractElement(Value, DstComp), Volatile
++    );
+   }
+ }
+ 
+@@ -2432,8 +2421,10 @@
+ 
+   if (Buf) {
+     auto IntPtrOffset = LoadAtomicOpAddress(Buf.getValue(), atomic.dst_address);
+-    auto Ptr = ir.CreateGEP(ir.getInt32Ty(), Buf->Pointer, {IntPtrOffset});
+-    auto Value = air.CreateAtomicRMW(Op, Ptr, LoadOperand(atomic.src, kMaskComponentX));
++    auto Operand = LoadOperand(atomic.src, kMaskComponentX);
++    auto Value = IfInBounds(Buf.value(), IntPtrOffset, [&]() -> llvm::Value * {
++      return air.CreateAtomicRMW(Op, ir.CreateGEP(ir.getInt32Ty(), Buf->Pointer, {IntPtrOffset}), Operand);
++    });
+     StoreOperand(atomic.dst_original, Value);
+     return;
+   }
+@@ -2491,12 +2482,16 @@
+ 
+   if (Buf) {
+     auto IntPtrOffset = LoadAtomicOpAddress(Buf.getValue(), atomic.dst_address);
+-    auto Ptr = ir.CreateGEP(ir.getInt32Ty(), Buf->Pointer, {IntPtrOffset});
+-    auto Value = ir.CreateAtomicCmpXchg(
+-        Ptr, LoadOperand(atomic.src0, kMaskComponentX), LoadOperand(atomic.src1, kMaskComponentX), {},
+-        AtomicOrdering::Monotonic, AtomicOrdering::Monotonic
+-    );
+-    StoreOperand(atomic.dst, ir.CreateExtractValue(Value, 0));
++    auto Compare = LoadOperand(atomic.src0, kMaskComponentX);
++    auto Exchange = LoadOperand(atomic.src1, kMaskComponentX);
++    auto Value = IfInBounds(Buf.value(), IntPtrOffset, [&]() -> llvm::Value * {
++      auto Pair = ir.CreateAtomicCmpXchg(
++          ir.CreateGEP(ir.getInt32Ty(), Buf->Pointer, {IntPtrOffset}), Compare, Exchange, {},
++          AtomicOrdering::Monotonic, AtomicOrdering::Monotonic
++      );
++      return ir.CreateExtractValue(Pair, 0);
++    });
++    StoreOperand(atomic.dst, Value);
+     return;
+   }
+ 
+@@ -2542,6 +2537,16 @@
+   }
+ }
+ 
++llvm::Value *
++Converter::UpdateCounter(llvm::AtomicRMWInst::BinOp Op, UAVCounterHandle &Counter) {
++  AtomicBufferResourceHandle Buffer{Counter.Pointer, nullptr, 0, 0, false};
++  if (auto Valid = air.CreateAddressCheck(Counter.Pointer))
++    Buffer.Metadata = ir.CreateSelect(Valid, ir.getInt64(4), ir.getInt64(0));
++  return IfInBounds(Buffer, ir.getInt32(0), [&]() -> llvm::Value * {
++    return air.CreateAtomicRMW(Op, Counter.Pointer, ir.getInt32(1));
++  });
++}
++
+ void
+ Converter::operator()(const InstAtomicImmIncrement &atomic) {
+   using namespace llvm;
+@@ -2551,7 +2556,7 @@
+   if (!Ctr)
+     return;
+ 
+-  auto Value = air.CreateAtomicRMW(AtomicRMWInst::Add, Ctr->Pointer, ir.getInt32(1));
++  auto Value = UpdateCounter(AtomicRMWInst::Add, *Ctr);
+   StoreOperand(atomic.dst, Value);
+ }
+ void
+@@ -2563,7 +2568,7 @@
+   if (!Ctr)
+     return;
+ 
+-  auto Value = air.CreateAtomicRMW(AtomicRMWInst::Sub, Ctr->Pointer, ir.getInt32(1));
++  auto Value = UpdateCounter(AtomicRMWInst::Sub, *Ctr);
+   // imm_atomic_consume returns new value
+   StoreOperand(atomic.dst, ir.CreateSub(Value, ir.getInt32(1)));
+ }
+@@ -2906,28 +2911,45 @@
+   ir.CreateCall(Fn, Ops);
+ }
+ 
++/**
++Reads and writes outside a buffer must not reach the card: a null pointer there is a page fault that can hang it.
++*/
+ llvm::Value *
+-Converter::CreateGEPInt32WithBoundCheck(BufferResourceHandle &Buffer, llvm::Value *Index) {
+-  auto Addr = ir.CreateGEP(ir.getInt32Ty(), Buffer.Pointer, {Index});
+-  if (!Buffer.Metadata) {
+-    return Addr;
++Converter::LoadInt32WithBoundCheck(BufferResourceHandle &Buffer, llvm::Value *Index, bool Volatile) {
++  llvm::Value *InBounds = nullptr;
++  if (Buffer.Metadata) {
++    InBounds = ir.CreateICmpULT(Index, ir.CreateLShr(DecodeRawBufferByteLength(Buffer.Metadata), 2));
++    Index = ir.CreateSelect(InBounds, Index, ir.getInt32(0));
+   }
+-  auto ByteLength = DecodeRawBufferByteLength(Buffer.Metadata);
+-  return ir.CreateSelect(
+-      ir.CreateICmpULT(Index, ir.CreateLShr(ByteLength, 2)), Addr, llvm::Constant::getNullValue(Addr->getType())
+-  );
++  auto Ptr = ir.CreateGEP(ir.getInt32Ty(), Buffer.Pointer, {Index});
++  auto Value = Buffer.GlobalCoherent ? (llvm::Value *)air.CreateDeviceCoherentLoad(ir.getInt32Ty(), Ptr)
++                                     : (llvm::Value *)ir.CreateLoad(ir.getInt32Ty(), Ptr, Volatile);
++  return InBounds ? ir.CreateSelect(InBounds, Value, ir.getInt32(0)) : Value;
+ }
+ 
+-llvm::Value *
+-Converter::CreateGEPInt32WithBoundCheck(AtomicBufferResourceHandle &Buffer, llvm::Value *Index) {
+-  auto Addr = ir.CreateGEP(ir.getInt32Ty(), Buffer.Pointer, {Index});
+-  if (!Buffer.Metadata) {
+-    return Addr;
+-  }
+-  auto ByteLength = DecodeRawBufferByteLength(Buffer.Metadata);
++void
++Converter::StoreInt32WithBoundCheck(
++    AtomicBufferResourceHandle &Buffer, llvm::Value *Index, llvm::Value *Value, bool Volatile
++) {
++  IfInBounds(Buffer, Index, [&]() -> llvm::Value * {
++    auto Ptr = ir.CreateGEP(ir.getInt32Ty(), Buffer.Pointer, {Index});
++    if (Buffer.GlobalCoherent)
++      air.CreateDeviceCoherentStore(Value, Ptr);
++    else
++      ir.CreateStore(Value, Ptr, Volatile);
++    return nullptr;
++  });
++}
+ 
++llvm::Value *
++Converter::CreateTextureQuery(
++    const TextureResourceHandle &Tex, llvm::air::Texture::Query Query, llvm::Value *Level
++) {
++  auto Value = air.CreateTextureQuery(Tex.Texture, Tex.Handle, Query, Level);
++  if (!Tex.Metadata)
++    return Value;
+   return ir.CreateSelect(
+-      ir.CreateICmpULT(Index, ir.CreateLShr(ByteLength, 2)), Addr, llvm::Constant::getNullValue(Addr->getType())
++      ir.CreateICmpEQ(Tex.Metadata, ir.getInt64(MTL_SM50_NULL_TEXTURE_METADATA)), ir.getInt32(0), Value
+   );
+ }
+ 
+--- a/src/airconv/nt/dxbc_converter_base.hpp
++++ b/src/airconv/nt/dxbc_converter_base.hpp
+@@ -178,6 +178,7 @@
+   }
+ 
+   llvm::Optional<UAVCounterHandle> LoadCounter(const AtomicDstOperandUAV &SrcOp);
++  llvm::Value *UpdateCounter(llvm::AtomicRMWInst::BinOp Op, UAVCounterHandle &Counter);
+ 
+   llvm::Value *LoadAtomicOpAddress(const AtomicBufferResourceHandle &Handle, const SrcOperand &Address);
+ 
+@@ -497,9 +498,38 @@
+   void
+   DomainGeneratePrimitives(llvm::Value *WorkloadIndex, llvm::Value *DataPtr, TessellatorOutputPrimitive Primitive);
+ 
+-  llvm::Value * CreateGEPInt32WithBoundCheck(BufferResourceHandle &Buffer, llvm::Value* Index);
++  llvm::Value *LoadInt32WithBoundCheck(BufferResourceHandle &Buffer, llvm::Value *Index, bool Volatile);
+ 
+-  llvm::Value * CreateGEPInt32WithBoundCheck(AtomicBufferResourceHandle &Buffer, llvm::Value* Index);
++  void StoreInt32WithBoundCheck(AtomicBufferResourceHandle &Buffer, llvm::Value *Index, llvm::Value *Value, bool Volatile);
++
++  llvm::Value *CreateTextureQuery(
++      const TextureResourceHandle &Tex, llvm::air::Texture::Query Query, llvm::Value *Level
++  );
++
++  /** Runs Body only when Index is inside the buffer; gives 0 (or nothing) when it is not. */
++  template <typename Fn>
++  llvm::Value *
++  IfInBounds(AtomicBufferResourceHandle &Buffer, llvm::Value *Index, Fn &&Body) {
++    if (!Buffer.Metadata)
++      return Body();
++    auto Length = ir.CreateLShr(DecodeRawBufferByteLength(Buffer.Metadata), 2);
++    auto Function = ir.GetInsertBlock()->getParent();
++    auto Before = ir.GetInsertBlock();
++    auto Inside = llvm::BasicBlock::Create(ir.getContext(), "in_bounds", Function);
++    auto After = llvm::BasicBlock::Create(ir.getContext(), "in_bounds_end", Function);
++    ir.CreateCondBr(ir.CreateICmpULT(Index, Length), Inside, After);
++    ir.SetInsertPoint(Inside);
++    llvm::Value *Value = Body();
++    auto InsideEnd = ir.GetInsertBlock();
++    ir.CreateBr(After);
++    ir.SetInsertPoint(After);
++    if (!Value)
++      return nullptr;
++    auto Phi = ir.CreatePHI(Value->getType(), 2);
++    Phi->addIncoming(llvm::Constant::getNullValue(Value->getType()), Before);
++    Phi->addIncoming(Value, InsideEnd);
++    return Phi;
++  }
+ 
+   [[nodiscard]]
+   std::unique_ptr<llvm::IRBuilder<>::FastMathFlagGuard> UseFastMath(bool OptOut);
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -19,7 +19,7 @@
+     if (Config::getInstance().getOption<bool>("d3d11.defuseFma", false))
+       shader_flag |= SM50_SHADER_FLAG_DEFUSE_FMA;
+   });
+-  return shader_flag;
++  return g_check_addresses ? SM50_SHADER_FLAG(shader_flag | SM50_SHADER_FLAG_CHECK_ADDRESSES) : shader_flag;
+ };
+ 
+ template <typename Proc>
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -31,6 +31,8 @@
+ 
+ namespace dxmt {
+ 
++std::atomic_bool g_check_addresses = false;
++
+ ArgumentEncodingContext::ArgumentEncodingContext(CommandQueue &queue, WMT::Device device, InternalCommandLibrary &lib) :
+     device_(device),
+     lib(lib),
+@@ -63,7 +65,11 @@
+   dummy_cbuffer_info_.options = WMTResourceOptionCPUCacheModeWriteCombined | WMTResourceStorageModeShared |
+                                 WMTResourceHazardTrackingModeUntracked;
+   dummy_cbuffer_ = device.newBuffer(dummy_cbuffer_info_);
++  // AMD's driver places all buffers above 16 GB, so shaders can tell an address from another number
++  g_check_addresses = dummy_cbuffer_info_.gpu_address >> 32 >= 4 &&
++                      std::string(device.name().getUTF8String()).find("AMD") != std::string::npos;
+   std::memset(dummy_cbuffer_info_.memory.get(), 0, 65536);
++  createBlankResources();
+   cpu_buffer_chunks_.emplace_back();
+   barrier_event_ = device_.newEvent();
+   for (unsigned i = 0; i < kParityLane; i++) {
+@@ -71,6 +77,89 @@
+   }
+ };
+ 
++void
++ArgumentEncodingContext::createBlankResources() {
++  constexpr auto kUntracked = WMTResourceStorageModePrivate | WMTResourceHazardTrackingModeUntracked;
++
++  WMTBufferInfo scratch{};
++  scratch.length = 65536;
++  scratch.options = kUntracked;
++  scratch_buffer_ = device_.newBuffer(scratch);
++  scratch_buffer_address_ = scratch.gpu_address;
++
++  auto queue = device_.newCommandQueue(1);
++  auto cmdbuf = queue.commandBuffer();
++
++  auto create = [&](BlankTexture &blank, WMTTextureType type, WMTPixelFormat format, WMTTextureUsage usage) {
++    const bool cube = type == WMTTextureTypeCube || type == WMTTextureTypeCubeArray;
++    const bool ms = type == WMTTextureType2DMultisample || type == WMTTextureType2DMultisampleArray;
++    const bool depth = format == WMTPixelFormatDepth32Float;
++    WMTTextureInfo info{};
++    info.pixel_format = format;
++    info.width = info.height = info.depth = info.array_length = 1;
++    info.type = type;
++    info.mipmap_level_count = 1;
++    info.sample_count = ms ? 4 : 1;
++    info.usage = usage | WMTTextureUsageRenderTarget;
++    info.options = kUntracked;
++    blank.texture = device_.newTexture(info);
++    blank.gpu_resource_id = info.gpu_resource_id;
++    if (!blank.texture)
++      return;
++    for (unsigned slice = 0; slice < (cube ? 6u : 1u); slice++) {
++      WMTRenderPassInfo pass;
++      WMT::InitializeRenderPassInfo(pass);
++      if (depth) {
++        pass.depth.texture = blank.texture;
++        pass.depth.slice = slice;
++        pass.depth.clear_depth = 0.0f;
++        pass.depth.store_action = WMTStoreActionStore;
++      } else {
++        pass.colors[0].texture = blank.texture;
++        pass.colors[0].slice = slice;
++        pass.colors[0].load_action = WMTLoadActionClear;
++        pass.colors[0].clear_color = {0, 0, 0, 0};
++      }
++      cmdbuf.renderCommandEncoder(pass).endEncoding();
++    }
++  };
++
++  for (unsigned type = WMTTextureType2D; type <= WMTTextureType2DMultisampleArray; type++) {
++    create(blank_srv_[type], WMTTextureType(type), WMTPixelFormatRGBA8Unorm, WMTTextureUsageShaderRead);
++    if (type != WMTTextureType3D)
++      create(blank_srv_depth_[type], WMTTextureType(type), WMTPixelFormatDepth32Float, WMTTextureUsageShaderRead);
++  }
++  for (auto type : {WMTTextureType2D, WMTTextureType2DArray, WMTTextureType3D})
++    create(
++        blank_uav_[type], type, WMTPixelFormatR32Uint,
++        WMTTextureUsageShaderRead | WMTTextureUsageShaderWrite | WMTTextureUsageShaderAtomic
++    );
++
++  auto create_tbuffer = [&](BlankTexture &blank, WMT::Buffer buffer, WMTResourceOptions options, WMTTextureUsage usage) {
++    WMTTextureInfo info{};
++    info.pixel_format = WMTPixelFormatR32Uint;
++    info.width = 256;
++    info.height = info.depth = info.array_length = 1;
++    info.type = WMTTextureTypeTextureBuffer;
++    info.mipmap_level_count = 1;
++    info.sample_count = 1;
++    info.usage = usage;
++    info.options = options;
++    blank.texture = buffer.newTexture(info, 0, 1024);
++    blank.gpu_resource_id = info.gpu_resource_id;
++  };
++  create_tbuffer(
++      blank_srv_[WMTTextureTypeTextureBuffer], dummy_cbuffer_, dummy_cbuffer_info_.options, WMTTextureUsageShaderRead
++  );
++  create_tbuffer(
++      blank_uav_[WMTTextureTypeTextureBuffer], scratch_buffer_, kUntracked,
++      WMTTextureUsageShaderRead | WMTTextureUsageShaderWrite | WMTTextureUsageShaderAtomic
++  );
++
++  cmdbuf.commit();
++  cmdbuf.waitUntilCompleted();
++}
++
+ ArgumentEncodingContext::~ArgumentEncodingContext() {
+   wsi::aligned_free(dummy_cbuffer_host_);
+ };
+@@ -377,7 +466,7 @@
+           encoded_buffer[arg.StructurePtrOffset + 1] = srv.slice.byteLength;
+           makeResident<stage, kind>(srv.buffer.ptr());
+         } else {
+-          encoded_buffer[arg.StructurePtrOffset] = 0;
++          encoded_buffer[arg.StructurePtrOffset] = blankBufferAddress<stage, kind>(false);
+           encoded_buffer[arg.StructurePtrOffset + 1] = 0;
+         }
+       } else if (arg.Flags & MTL_SM50_SHADER_ARGUMENT_TEXTURE) {
+@@ -396,8 +485,7 @@
+           encoded_buffer[arg.StructurePtrOffset + 1] = TextureMetadata(srv.texture->arrayLength(viewIdChecked), 0);
+           makeResident<stage, kind>(srv.texture.ptr(), viewIdChecked);
+         } else {
+-          encoded_buffer[arg.StructurePtrOffset] = 0;
+-          encoded_buffer[arg.StructurePtrOffset + 1] = 0;
++          encodeBlankTexture<stage, kind>(arg.Flags, false, &encoded_buffer[arg.StructurePtrOffset]);
+         }
+       }
+       if (arg.Flags & MTL_SM50_SHADER_ARGUMENT_UAV_COUNTER) {
+@@ -417,7 +505,7 @@
+           encoded_buffer[arg.StructurePtrOffset + 1] = uav.slice.byteLength;
+           makeResident<stage, kind>(uav.buffer.ptr(), read, write);
+         } else {
+-          encoded_buffer[arg.StructurePtrOffset] = 0;
++          encoded_buffer[arg.StructurePtrOffset] = blankBufferAddress<stage, kind>(true);
+           encoded_buffer[arg.StructurePtrOffset + 1] = 0;
+         }
+       } else if (arg.Flags & MTL_SM50_SHADER_ARGUMENT_TEXTURE) {
+@@ -435,8 +523,7 @@
+           encoded_buffer[arg.StructurePtrOffset + 1] = TextureMetadata(uav.texture->arrayLength(viewIdChecked), 0);
+           makeResident<stage, kind>(uav.texture.ptr(), viewIdChecked, read, write);
+         } else {
+-          encoded_buffer[arg.StructurePtrOffset] = 0;
+-          encoded_buffer[arg.StructurePtrOffset + 1] = 0;
++          encodeBlankTexture<stage, kind>(arg.Flags, true, &encoded_buffer[arg.StructurePtrOffset]);
+         }
+       }
+       if (arg.Flags & MTL_SM50_SHADER_ARGUMENT_UAV_COUNTER) {
+@@ -445,11 +532,8 @@
+           encoded_buffer[arg.StructurePtrOffset + 2] = counter_alloc->gpuAddress() + offset;
+           makeResident<stage, kind>(uav.counter.ptr());
+         } else {
+-          /*
+-           * potentially cause gpu pagefault, even providing a dummy buffer doesn't improve since the returned
+-           * counter value is likely to be used as an index to another read/write operation.
+-           */
+-          encoded_buffer[arg.StructurePtrOffset + 2] = 0;
++          // the value it gives is meaningless, but every access that uses it as an index is bounds checked
++          encoded_buffer[arg.StructurePtrOffset + 2] = blankBufferAddress<stage, kind>(true);
+         }
+       }
+       break;
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -60,6 +60,9 @@
+   return reinterpret_cast<void *>(reinterpret_cast<std::uintptr_t>(p) + amount);
+ }
+ 
++// Set once a device exists: shaders check the buffer addresses in their tables (see AIRBuilder::CreateAddressCheck).
++extern std::atomic_bool g_check_addresses;
++
+ enum class PipelineStage { Vertex = 0, Pixel = 1, Geometry = 2, Hull = 3, Domain = 4, Compute = 5 };
+ 
+ enum class PipelineKind { Ordinary, Tessellation, Geometry };
+@@ -905,6 +908,54 @@
+   WMT::Reference<WMT::Buffer> dummy_cbuffer_;
+   void *dummy_cbuffer_host_;
+   WMTBufferInfo dummy_cbuffer_info_;
++
++  /**
++  D3D11 lets a shader read an empty slot (it gets zeros) and write to one (nothing happens). A null handle there is a
++  page fault on AMD cards and can hang them, so empty slots point at blank resources of the declared type.
++  */
++  struct BlankTexture {
++    WMT::Reference<WMT::Texture> texture;
++    uint64_t gpu_resource_id = 0;
++    DXMT_RESOURCE_RESIDENCY_STATE residency;
++  };
++  std::array<BlankTexture, 10> blank_srv_;       // by MTLTextureType, always zero
++  std::array<BlankTexture, 10> blank_srv_depth_; // same, for shaders that declare a depth texture
++  std::array<BlankTexture, 10> blank_uav_;       // shaders may write to these
++  DXMT_RESOURCE_RESIDENCY_STATE dummy_cbuffer_residency_;
++  WMT::Reference<WMT::Buffer> scratch_buffer_; // empty UAV buffer slots and counters
++  uint64_t scratch_buffer_address_ = 0;
++  DXMT_RESOURCE_RESIDENCY_STATE scratch_buffer_residency_;
++
++  void createBlankResources();
++
++  template <PipelineStage stage, PipelineKind kind>
++  void
++  encodeBlankTexture(uint32_t flags, bool uav, uint64_t *entry) {
++    auto type = (flags >> MTL_SM50_SHADER_ARGUMENT_TEXTURE_TYPE_SHIFT) & 15;
++    auto &set = uav ? blank_uav_ : (flags & MTL_SM50_SHADER_ARGUMENT_TEXTURE_DEPTH) ? blank_srv_depth_ : blank_srv_;
++    entry[0] = 0;
++    entry[1] = 0;
++    if (type >= set.size() || !set[type].texture)
++      return;
++    auto &blank = set[type];
++    entry[0] = blank.gpu_resource_id;
++    if (!(flags & MTL_SM50_SHADER_ARGUMENT_TBUFFER_OFFSET))
++      entry[1] = MTL_SM50_NULL_TEXTURE_METADATA;
++    DXMT_RESOURCE_RESIDENCY requested = GetResidencyMask<kind>(stage, true, uav);
++    if (CheckResourceResidency(blank.residency, currentEncoder()->id, requested))
++      makeResident<stage, kind>(blank.texture, requested);
++  }
++
++  template <PipelineStage stage, PipelineKind kind>
++  uint64_t
++  blankBufferAddress(bool uav) {
++    DXMT_RESOURCE_RESIDENCY requested = GetResidencyMask<kind>(stage, true, uav);
++    if (CheckResourceResidency(
++            uav ? scratch_buffer_residency_ : dummy_cbuffer_residency_, currentEncoder()->id, requested
++        ))
++      makeResident<stage, kind>(uav ? scratch_buffer_ : dummy_cbuffer_, requested);
++    return uav ? scratch_buffer_address_ : dummy_cbuffer_info_.gpu_address;
++  }
+ 
+   EncoderData encoder_head = {EncoderType::Null, nullptr, ~0ull};
+   EncoderData *encoder_last = &encoder_head;
+--- a/src/dxmt/dxmt_ring_bump_allocator.hpp
++++ b/src/dxmt/dxmt_ring_bump_allocator.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include "wsi_platform.hpp"
+ #include "Metal.hpp"
+ #include "log/log.hpp"
+ #include "thread.hpp"
+@@ -97,7 +98,8 @@
+ 
+     ~Block() {
+       if (mapped_address) {
+-        free(mapped_address);
++        buffer = nullptr;
++        wsi::aligned_free(mapped_address);
+         mapped_address = nullptr;
+       }
+     };
+@@ -116,7 +118,7 @@
+   Block
+   allocate(size_t block_size) {
+     Block block{};
+-    block.mapped_address = placed_buffer_ ? malloc(block_size) : nullptr;
++    block.mapped_address = placed_buffer_ ? wsi::aligned_malloc(block_size, DXMT_PAGE_SIZE) : nullptr;
+     WMTBufferInfo info;
+     info.options = buffer_info_;
+     info.memory.set(block.mapped_address);

@@ -1,0 +1,112 @@
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1551,6 +1551,20 @@
+       return;
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
++    auto &vs = state_.ShaderStages[PipelineStage::Vertex].Shader;
++    auto &hs = state_.ShaderStages[PipelineStage::Hull].Shader;
++    // World of Tanks: VS writes a saturated distance fade, HS scales its average by cb0[102].z.
++    // Match the entire pair before interpreting the constants. A shader update uses normal splitting.
++    bool terrain = false;
++    if (max_object_threadgroups == 1024 && NumControlPoint == 3 && vs && hs &&
++        vs->GetManagedShader()->sha1().string() == "2d593aaf885bfd559ed37d159ed02f141a027071") {
++      auto h = hs->GetManagedShader()->sha1().string();
++      terrain = h == "0e0641dbc8f868ca277ff98252e25f121e2b3584" || h == "b77dedcd42abafbb0376022a6f0deef940f7cb09";
++    }
++    bool tiles = terrain && IndexCountPerInstance == 6144 && !BaseVertexLocation && !StartIndexLocation &&
++                 !BaseInstance && state_.InputAssembler.InputLayout &&
++                 state_.InputAssembler.InputLayout->GetManagedInputLayout()->sha1().string() ==
++                     "917d93acd0447bb6e6274506abcdbaf0c85c9cc8";
+     EmitOP([=](ArgumentEncodingContext &enc) {
+       DXMT_DRAW_INDEXED_ARGUMENTS *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(draw_arguments_offset);
+       draw_argument->BaseVertex = BaseVertexLocation;
+@@ -1565,10 +1579,10 @@
+       auto index_buffer_offset = IndexBufferOffset + index_sub_offset;
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
+-      SplitTessellationDraw(
+-          PatchCountPerInstance, InstanceCount, PatchPerGroup,
+-          MaxTessellationGroups(max_object_threadgroups, enc.tess_max_pieces_per_patch * PatchPerGroup),
+-          [&](uint32_t patch, uint32_t instance, uint32_t groups, uint32_t instances) {
++      // At factor 5 each triangle emits at most four pieces. Keep headroom below 64 groups,
++      // where the RX 6800 XT starts dropping triangles. 52 groups cover a 256-group tile in five draws.
++      bool compact = terrain && PatchPerGroup == 8 && enc.usesLowTerrainFactor();
++      auto emit = [&](uint32_t patch, uint32_t instance, uint32_t groups, uint32_t instances) {
+             auto &part = enc.encodeRenderCommand<wmtcmd_render_dxmt_draw_part>();
+             part.type = WMTRenderCommandDXMTDrawPart;
+             part.first_patch = patch;
+@@ -1582,8 +1596,17 @@
+             cmd.patch_per_mesh_instance = groups;
+             cmd.index_buffer = index_buffer_handle;
+             cmd.index_buffer_offset = index_buffer_offset;
+-          }
+-      );
++          };
++      if (compact && tiles) {
++        for (uint32_t i = 0; i < InstanceCount; ++i) {
++          auto limit = enc.terrainTileLimit(i);
++          for (uint32_t g = 0; g < 256; g += limit)
++            emit(g * PatchPerGroup, i, std::min(limit, 256u - g), 1);
++        }
++      } else {
++        SplitTessellationDraw(PatchCountPerInstance, InstanceCount, PatchPerGroup,
++            compact ? 52u : MaxTessellationGroups(max_object_threadgroups, enc.tess_max_pieces_per_patch * PatchPerGroup), emit);
++      }
+     });
+   }
+ 
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -535,6 +535,51 @@
+     return {ibuf_alloc->buffer(), offset};
+   };
+ 
++  // Only for the matched terrain shaders. Read the same suballocation as the encoded draw.
++  bool usesLowTerrainFactor() {
++    auto &vs = cbuf_[14 * unsigned(PipelineStage::Vertex)];
++    auto &hs = cbuf_[14 * unsigned(PipelineStage::Hull)];
++    if (!vs.buffer.ptr() || vs.buffer.ptr() != hs.buffer.ptr() || vs.offset != hs.offset ||
++        uint64_t(vs.offset) + 103 * 16 > vs.buffer->length())
++      return false;
++    auto a = vs.buffer->current();
++    if (!a || !a->mappedMemory(0) || !a->flags().test(BufferAllocationFlag::SuballocateFromOnePage))
++      return false;
++    float factor;
++    auto base = static_cast<const char *>(a->mappedMemory(0)) + a->currentSuballocationOffset() + vs.offset;
++    memcpy(&factor, base + 102 * 16 + 8, sizeof(factor));
++    return factor >= 1 && factor <= 5;
++  }
++
++  // Only for the verified 32x32 terrain grid and slot-9 instance layout.
++  // The shader bounds detail by 5 * (1 - distance / 60), floored at one.
++  // Horizontal distance to an expanded tile is a lower bound on vertex distance.
++  unsigned terrainTileLimit(unsigned instance) {
++    auto &v = vbuf_[9];
++    auto &grid = vbuf_[0];
++    if (!grid.buffer.ptr() || grid.stride != 8 || grid.offset || grid.buffer->length() != 8712 ||
++        !v.buffer.ptr() || v.stride != 48)
++      return 52;
++    uint64_t at = v.offset + uint64_t(instance) * v.stride;
++    auto a = v.buffer->current();
++    if (at + 48 > v.buffer->length() || !a || !a->mappedMemory(0) ||
++        !a->flags().test(BufferAllocationFlag::SuballocateFromOnePage))
++      return 52;
++    float tile[4], eye[4], params[4];
++    memcpy(tile, static_cast<const char *>(a->mappedMemory(0)) + a->currentSuballocationOffset() + at, 16);
++    auto &vs = cbuf_[14 * unsigned(PipelineStage::Vertex)];
++    auto b = vs.buffer->current();
++    auto base = static_cast<const char *>(b->mappedMemory(0)) + b->currentSuballocationOffset() + vs.offset;
++    memcpy(eye, base + 18 * 16, 16);
++    memcpy(params, base + 102 * 16, 16);
++    if (tile[3] != 25 || params[2] != 5 || params[0] != 1.0f / 60.0f)
++      return 52;
++    float dx = std::max(std::abs(eye[1] - tile[0] - 12.5f) - 15.0f, 0.f);
++    float dz = std::max(std::abs(eye[3] - tile[2] - 12.5f) - 15.0f, 0.f);
++    float d2 = dx * dx + dz * dz;
++    return d2 > 51 * 51 ? 128 : d2 > 25 * 25 ? 96 : 52;
++  }
++
+   void clearState() {
+     vbuf_ = {{}};
+     ibuf_ = {};

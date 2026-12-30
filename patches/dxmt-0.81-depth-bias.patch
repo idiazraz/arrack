@@ -1,0 +1,158 @@
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -4985,6 +4985,27 @@
+     }
+   }
+ 
++  /* See TakeUnormDepthBias. The rasterizer state, the viewport and the depth buffer all have a say. */
++  void
++  UpdateDepthBias() {
++    float shift = 0;
++    if (state_.Rasterizer.RasterizerState && state_.OutputMerger.DSV) {
++      D3D11_RASTERIZER_DESC rs;
++      state_.Rasterizer.RasterizerState->GetDesc(&rs);
++      if (rs.DepthBias) {
++        D3D11_DEPTH_STENCIL_VIEW_DESC dsv;
++        state_.OutputMerger.DSV->GetDesc(&dsv);
++        float bias = rs.DepthBias;
++        if (dsv.Format == DXGI_FORMAT_D24_UNORM_S8_UINT)
++          shift = TakeUnormDepthBias(bias, rs.SlopeScaledDepthBias, rs.DepthBiasClamp);
++      }
++    }
++    if (shift == depth_shift_)
++      return;
++    depth_shift_ = shift;
++    dirty_state.set(DirtyState::RasterizerState, DirtyState::Viewport);
++  }
++
+   template <bool IndexedDraw>
+   DrawCallStatus
+   PreDraw() {
+@@ -4998,6 +5019,7 @@
+     }
+     UpdateVertexBuffer();
+     UpdateSOTargets();
++    UpdateDepthBias();
+     if (dirty_state.any(DirtyState::DepthStencilState)) {
+       IMTLD3D11DepthStencilState *state =
+           state_.OutputMerger.DepthStencilState ? state_.OutputMerger.DepthStencilState : default_depth_stencil_state;
+@@ -5012,10 +5034,12 @@
+     if (dirty_state.any(DirtyState::RasterizerState)) {
+       IMTLD3D11RasterizerState *state =
+           state_.Rasterizer.RasterizerState ? state_.Rasterizer.RasterizerState : default_rasterizer_state;
+-      EmitST([state](ArgumentEncodingContext& enc) {
++      EmitST([state, shifted = depth_shift_ != 0](ArgumentEncodingContext& enc) {
+         auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setrasterizerstate>();
+         cmd.type = WMTRenderCommandSetRasterizerState;
+         state->SetupRasterizerState(cmd);
++        if (shifted)
++          TakeUnormDepthBias(cmd.depth_bias, cmd.scole_scale, cmd.depth_bias_clamp);
+       });
+     }
+     if (dirty_state.any(DirtyState::BlendFactorAndStencilRef)) {
+@@ -5039,7 +5063,7 @@
+       for (unsigned i = 0; i < state_.Rasterizer.NumViewports; i++) {
+         auto &d3dViewport = state_.Rasterizer.viewports[i];
+         viewports[i] = {d3dViewport.TopLeftX, d3dViewport.TopLeftY, d3dViewport.Width,
+-                        d3dViewport.Height,   d3dViewport.MinDepth, d3dViewport.MaxDepth};
++                        d3dViewport.Height,   d3dViewport.MinDepth + depth_shift_, d3dViewport.MaxDepth + depth_shift_};
+       }
+       EmitST([viewports = std::move(viewports)](ArgumentEncodingContext& enc) {
+         auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setviewports>();
+@@ -5266,6 +5290,7 @@
+   ContextInternalState::device_mutex_t &mutex;
+ 
+   IMTLD3D11RasterizerState *default_rasterizer_state;
++  float depth_shift_ = 0;
+   IMTLD3D11DepthStencilState *default_depth_stencil_state;
+   IMTLD3D11BlendState *default_blend_state;
+ 
+--- a/src/d3d12/d3d12_command_list.cpp
++++ b/src/d3d12/d3d12_command_list.cpp
+@@ -217,6 +217,7 @@
+   D3D12_PRIMITIVE_TOPOLOGY topology_;
+ 
+   UINT num_viewports;
++  float depth_shift_ = 0;
+   D3D12_VIEWPORT
+   viewports[D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {{}};
+ 
+@@ -518,6 +519,11 @@
+       cmd_setrs.scole_scale = pso_graphics_->scole_scale;
+       cmd_setrs.winding = pso_graphics_->winding;
+ 
++      if (depth_shift_ != pso_graphics_->depth_shift) {
++        depth_shift_ = pso_graphics_->depth_shift;
++        dirty_state_.set(DirtyState::Viewport);
++      }
++
+       dirty_state_.clr(DirtyState::GraphicsPipelineState);
+     }
+ 
+@@ -601,7 +607,7 @@
+       for (auto i = 0u; i < num_viewports; i++) {
+         auto &viewport = viewports[i];
+         metal_viewport[i] = {viewport.TopLeftX, viewport.TopLeftY, viewport.Width,
+-                             viewport.Height,   viewport.MinDepth, viewport.MaxDepth};
++                             viewport.Height,   viewport.MinDepth + depth_shift_, viewport.MaxDepth + depth_shift_};
+       }
+       auto &cmd = allocator_->EncodeRenderCommand<wmtcmd_render_setviewports>();
+       cmd.type = WMTRenderCommandSetViewports;
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -147,6 +147,7 @@
+   float depth_bias;
+   float scole_scale;
+   float depth_bias_clamp;
++  float depth_shift = 0;
+   uint32_t forced_sample_count;
+   bool is_geometry = 0;
+   bool is_tess = 0;
+--- a/src/d3d12/d3d12_pipeline_graphics.cpp
++++ b/src/d3d12/d3d12_pipeline_graphics.cpp
+@@ -467,6 +467,8 @@
+     depth_bias = pDesc->RasterizerState.DepthBias;
+     scole_scale = pDesc->RasterizerState.SlopeScaledDepthBias;
+     depth_bias_clamp = pDesc->RasterizerState.DepthBiasClamp;
++    if (depth_bias && pDesc->DSVFormat == DXGI_FORMAT_D24_UNORM_S8_UINT)
++      depth_shift = TakeUnormDepthBias(depth_bias, scole_scale, depth_bias_clamp);
+     winding = pDesc->RasterizerState.FrontCounterClockwise ? WMTWindingCounterClockwise : WMTWindingClockwise;
+     forced_sample_count = pDesc->RasterizerState.ForcedSampleCount;
+   }
+--- a/src/dxmt/dxmt_format.hpp
++++ b/src/dxmt/dxmt_format.hpp
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <algorithm>
+ 
+ #include "Metal.hpp"
+ #include <map>
+@@ -70,5 +71,27 @@
+ bool IsIntegerFormat(WMTPixelFormat format);
+ 
+ void SanitizeRTVClearColor(WMTPixelFormat format, WMTClearColor &color);
++
++/**
++24-bit depth is stored as 32-bit float here, and the unit of a constant depth bias then follows the depth: at 0.0005 it
++is 1024 times too small. Take the constant part out of the bias and return what has to be added to the viewport's depth
++range instead.
++*/
++inline float
++TakeUnormDepthBias(float &bias, float &slope, float &clamp) {
++  float shift = bias * 0x1p-24f;
++  if (clamp > 0)
++    shift = std::min(shift, clamp);
++  if (clamp < 0)
++    shift = std::max(shift, clamp);
++  // The limit holds for the constant and the slope together.
++  if (clamp) {
++    clamp -= shift;
++    if (!clamp)
++      slope = 0;
++  }
++  bias = 0;
++  return shift;
++}
+ 
+ } // namespace dxmt
+\ No newline at end of file

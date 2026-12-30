@@ -1,0 +1,122 @@
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -94,6 +94,7 @@
+     NSImage* applicationIcon;
+ 
+     BOOL beenActive;
++    NSTimeInterval lastReactivation;
+ 
+     NSMutableSet* windowsBeingDragged;
+ }
+@@ -132,6 +133,8 @@
+ 
+     - (WineWindow*) frontWineWindow;
+     - (BOOL) isAnyWineWindowVisible;
++    - (BOOL) wasJustActivated;
++    - (void) checkMinimizedWindows;
+     - (void) adjustWindowLevels;
+     - (void) updateFullscreenWindows;
+ 
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -367,6 +367,12 @@
+     - (void) windowGotFocus:(WineWindow*)window
+     {
+         HWND hwnd = macdrv_get_window_hwnd(window);
++
++        /* A full-screen game minimizes itself when another app is activated, but Cocoa
++         * can leave its window on screen. Coming back to it then has to restore it. */
++        if (hwnd && [NSApp isActive] && ![window isMiniaturized] &&
++            (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_MINIMIZE))
++            [window postDidUnminimizeEvent];
+ 
+         if (hwnd && !macdrv_window_got_focus(hwnd))
+             [self windowRejectedFocus:window];
+@@ -2173,6 +2179,22 @@
+         [bestOption deminiaturize:self];
+     }
+ 
++    - (void) checkMinimizedWindows
++    {
++        for (WineWindow *window in [NSApp windows])
++        {
++            if ([window isKindOfClass:[WineWindow class]])
++                [window checkMinimized];
++        }
++    }
++
++    /* Whether the user came back to this app within the last few seconds. */
++    - (BOOL) wasJustActivated
++    {
++        return [NSApp isActive] && lastReactivation &&
++               [[NSProcessInfo processInfo] systemUptime] - lastReactivation < 3.0;
++    }
++
+     - (void) setRetinaMode:(BOOL)mode
+     {
+         retina_on = mode;
+@@ -2248,7 +2270,12 @@
+         [self adjustWindowLevels:YES];
+ 
+         if (beenActive)
++        {
++            lastReactivation = [[NSProcessInfo processInfo] systemUptime];
+             [self unminimizeWindowIfNoneVisible];
++            [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(checkMinimizedWindows) object:nil];
++            [self performSelector:@selector(checkMinimizedWindows) withObject:nil afterDelay:1.0];
++        }
+         beenActive = TRUE;
+ 
+         // If a Wine process terminates abruptly while it has the display captured
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -100,6 +100,8 @@
+ 
+     - (void) postKeyEvent:(NSEvent *)theEvent;
+     - (void) postBroughtForwardEvent;
++    - (void) postDidUnminimizeEvent;
++    - (void) checkMinimized;
+ 
+     - (WineWindow*) ancestorWineWindow;
+ 
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -1125,6 +1125,15 @@
+         }
+ 
+         return level;
++    }
++
++    /* Win32 must not go on believing that a window which is on screen in the active app
++     * is minimized, because then it is never drawn. */
++    - (void) checkMinimized
++    {
++        if ([NSApp isActive] && [self isVisible] && ![self isMiniaturized] &&
++            (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_MINIMIZE))
++            [self postDidUnminimizeEvent];
+     }
+ 
+     - (void) postDidUnminimizeEvent
+@@ -1211,7 +1220,22 @@
+                             [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];
+                             [super miniaturize:nil];
+                         }
++                    }
++                    else if (fullscreen && ![NSApp isActive])
++                    {
++                        /* A full-screen game minimizes itself when it loses focus. The user can
++                         * be back before Cocoa has finished animating that, which leaves the
++                         * window minimized, or off screen, for good. Just put it behind the
++                         * other windows. It's restored when it gets the focus back. */
++                        [self orderBack:nil];
++                        discard |= event_mask_for_type(WINDOW_BROUGHT_FORWARD);
+                     }
++                    else if (fullscreen && [[WineApplicationController sharedController] wasJustActivated])
++                    {
++                        /* The same, but the user is back already. */
++                        [self postDidUnminimizeEvent];
++                        discard &= ~event_mask_for_type(WINDOW_DID_UNMINIMIZE);
++                    }
+                     else
+                     {
+                         [self setStyleMask:([self styleMask] | NSWindowStyleMaskMiniaturizable)];

@@ -14,7 +14,8 @@ if [ ! -d "$src" ]; then
     git -C "$src.part" submodule -q update --init --depth 1 include/native/directx
     mv "$src.part" "$src"
 fi
-patches="split-tessellation dx12"; dx12=true; dlls="d3d11 dxgi d3d12"
+fixes="split-tessellation empty-slots object-buffers missing-outputs depth-bias shared-edges terrain-batches"
+patches="$fixes dx12"; dx12=true; dlls="d3d11 dxgi d3d12"
 if [ "${1:-}" = --dx11 ]; then
     work=${2:?missing staging directory}
     [ -d "$work/run/lib/wine" ] || exit 1
@@ -24,7 +25,7 @@ if [ "${1:-}" = --dx11 ]; then
     git -C "$src" archive "$commit" | tar xf - -C "$work/dxmt"
     headers=$(git -C "$src" rev-parse "$commit:include/native/directx")
     git -C "$src/include/native/directx" archive "$headers" | tar xf - -C "$work/dxmt/include/native/directx"
-    src="$work/dxmt"; patches=split-tessellation; dx12=false; dlls="d3d11 dxgi"
+    src="$work/dxmt"; patches=$fixes; dx12=false; dlls="d3d11 dxgi"
 else
     git -C "$src" checkout -q -f $commit; git -C "$src" clean -q -fd
 fi
