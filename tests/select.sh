@@ -116,5 +116,15 @@ assert run(only12, ARRACK_LAST_FRAMES='30', **on)[0] == 'patched'  # remembered
 state.unlink(); assert run(only12, **on)[0] == 'dx12'
 out, err = run(only12, ARRACK_LAST_FRAMES='0', **on); assert out == 'patched' and "didn't draw" in err
 state.write_text('[broken'); assert run(only12, **on)[0] == 'dx12'
+# A reset can be reported after Wine exits, leaving Application empty.
+report = reports / 'late.gpuRestart'
+header = 'Application:     \nPath:    \nRestart Channel: 41 GFX\n' + 'x' * 5000 + '\n'
+pending = '  FirstPendingCB: PID = 46470, Name = wine; SubmitContext = Unknown\n'
+report.write_text(header + '[41] Channel: GFX (HW [00])\n[42] Channel: GFX (HW [00])\n' + pending)
+os.utime(report, (time.time() + 5,) * 2)
+assert run(only12, **on)[0] == 'dx12'
+report.write_text(header + '[41] Channel: GFX (HW [00])\n  Sent to HW: TS = 1\n' + pending)
+os.utime(report, (time.time() + 5,) * 2)
+out, err = run(only12, **on); assert out == 'patched' and 'reset' in err
 print('graphics selector checks passed')
 PY

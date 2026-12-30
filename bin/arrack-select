@@ -158,13 +158,30 @@ def installed(engine):
     return os.access(REPO / 'engine' / engine / 'bin/wine', os.X_OK)
 
 
+def wine_reset(text):
+    # macOS may leave Application blank if Wine exited before the report was written.
+    app = re.search(r'^Application:[ \t]*(.*)$', text, re.M)
+    if app and app[1].strip():
+        return app[1].strip() == 'wine'
+    channel = re.search(r'^Restart Channel:[ \t]*(\d+)\b', text, re.M)
+    if not channel:
+        return False
+    active = False
+    for line in text.splitlines():
+        section = re.match(r'^\[(\d+)\] Channel:', line)
+        if section:
+            active = int(section[1]) == int(channel[1])
+        elif active and line.lstrip().startswith('FirstPendingCB:'):
+            return bool(re.search(r'\bName = wine;', line))
+    return False
+
+
 def failure(state):
     """Why the last automatically chosen experimental engine shouldn't be used again, or None."""
     started = state.get('started', 0)
     for report in REPORTS.glob('*.gpuRestart'):
         try:
-            if report.stat().st_mtime >= started and re.search(
-                    r'^Application:\s+wine\s*$', report.read_text(errors='replace')[:4096], re.M):
+            if report.stat().st_mtime >= started and wine_reset(report.read_text(errors='replace')):
                 return 'the graphics card reset after it was last used'
         except OSError:
             pass
