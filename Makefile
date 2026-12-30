@@ -79,6 +79,12 @@ build/game64.exe: tests/game.c | build
 	$(MINGW) -O1 -Wall -o $@ $<
 build/game32.exe: tests/game.c | build
 	$(M32) -O1 -Wall -o $@ $<
+build/wow64.exe: tests/wow64.c | build
+	$(M32) -O2 -Wall -o $@ $<
+# 32-bit system calls. Needs the unpacked engine, shows no window.
+.PHONY: test-wow64
+test-wow64: build/wow64.exe
+	tests/wow64.sh
 build/sync.exe: tests/sync.c | build
 	$(MINGW) -O2 -Wall -o $@ $<
 build/setup.exe: tests/setup.c | build

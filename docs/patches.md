@@ -12,7 +12,7 @@
 | `dxmt-0.81-dx12.patch` | DXMT v0.81, after the ones above | [DirectX 12](dx12.md) on AMD cards, experimental |
 | `wine-11.23-darwin-msync.patch` | Wine 11.23 | Windows sync objects in shared memory (from Blacksmith) |
 | `wine-11.23-display-lock.patch` | Wine 11.23 | fixes a deadlock when a game changes displays |
-| `wine-11.23-wow64-ss.patch` | Wine 11.23 | restores the 32-bit stack selector after macOS OpenGL calls (fixes Metal Gear Rising) |
+| `wine-11.23-wow64-ss.patch` | Wine 11.23 | restores the 32-bit stack selector on both ways back into 32-bit code: after macOS library calls such as OpenGL (fixes Metal Gear Rising) and after Windows system calls. The second place was pointed out by [NotProton-Intel](https://github.com/DavidEscalante/NotProton-Intel)'s `patch-wow64cpu.py`, which found it on AMD processors; no code is shared |
 | `wine-11.23-winemac-crossover.patch` | Wine 11.23 | uncaptures fullscreen displays for macOS permission dialogs and adds prefix-scoped external quit (adapted from CrossOver 26.2.0, LGPL-2.1-or-later) |
 | `wine-11.23-capture-one-display.patch` | Wine 11.23 | a game that changes the resolution takes over only its own screen, so other monitors stay on |
 | `wine-11.23-direct-syscall.patch` | Wine 11.23 | restores the thread register after a game makes a Windows system call directly (upstream Wine has the same line; gets Metal Gear Solid V to its title screen) |
