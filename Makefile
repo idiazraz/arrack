@@ -29,6 +29,7 @@ test: all
 	bash -n bin/arrack-run
 	build/audio-policy
 	tests/run.sh
+	tests/select.sh
 	tests/compat.sh
 	tests/app.sh
 # Needs the unpacked engine. Shows a small window for 4 seconds.

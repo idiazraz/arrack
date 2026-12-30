@@ -9,7 +9,10 @@ export ARRACK_PREFIX="$STEAM_COMPAT_DATA_PATH/pfx" ARRACK_CWD="$PWD"
 mkdir -p "$STEAM_COMPAT_DATA_PATH"
 # Steam's launcher hides output, so keep the last run's log next to the prefix.
 if [ "$verb" = waitforexitandrun ]; then exec > "$STEAM_COMPAT_DATA_PATH/arrack.log" 2>&1
-    export ARRACK_FPS_LOG="$STEAM_COMPAT_DATA_PATH/arrack-fps.log"; : > "$ARRACK_FPS_LOG"
+    export ARRACK_FPS_LOG="$STEAM_COMPAT_DATA_PATH/arrack-fps.log"
+    # bin/arrack-select wants to know whether the last run drew anything.
+    [ ! -f "$ARRACK_FPS_LOG" ] || { ARRACK_LAST_FRAMES=$(($(wc -l < "$ARRACK_FPS_LOG"))); export ARRACK_LAST_FRAMES; }
+    : > "$ARRACK_FPS_LOG"
     # Debugging aid: make a folder called "shaders" next to the prefix to save the game's shaders in it.
     if [ -d "$STEAM_COMPAT_DATA_PATH/shaders" ]; then d="Z:$STEAM_COMPAT_DATA_PATH/shaders"; export DXMT_SHADER_DUMP_PATH="${d//\//\\}"; fi
 fi

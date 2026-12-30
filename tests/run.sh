@@ -133,6 +133,20 @@ done
 out=$(env -u ARRACK_ENGINE "$frepo/bin/arrack-run" --appid 620 "$g" 2>&1); has "auto-select patched (620)" "picked=patched"
 out=$(env -u ARRACK_ENGINE "$frepo/bin/arrack-run" --appid 235460 "$g" 2>&1); has "auto-select patched (235460)" "picked=patched"
 out=$("$frepo/bin/arrack-run" --appid 620 "$g" 2>&1); has "explicit ARRACK_ENGINE wins" "arg=C:\Program Files (x86)\Steam\steam.exe"
+has "explicit engine explains itself" "arrack: graphics=engine dir: chosen in"
+# bin/arrack-select may pick another installed engine, but can never stop a game from starting.
+cp -R "$frepo/engine/patched" "$frepo/engine/dx12"; sed -i '' s/picked=patched/picked=dx12/ "$frepo/engine/dx12/bin/wine"
+selector() { printf '#!/bin/bash\n%s\n' "$1" > "$frepo/bin/arrack-select"; chmod +x "$frepo/bin/arrack-select"; }
+pickrun() { out=$(env -u ARRACK_ENGINE "$@" "$frepo/bin/arrack-run" --appid 620 "$g" 2>&1); }
+selector 'echo dx12; echo "args=$*" >&2'; pickrun; has "selector's engine is used" "picked=dx12"
+has "selector remembers next to the prefix" "args=--state $ARRACK_HOME/compatdata/620/arrack-graphics.json $g"
+pickrun ARRACK_SETUP=1; has "setup programs skip the selector" "picked=patched"
+out=$("$frepo/bin/arrack-run" --appid 620 "$g" 2>&1); n=$((n+1)); case "$out" in *"args=--state"*) bad=$((bad+1)); echo "FAIL selector asked despite a manual choice" ;; esac
+selector 'exit 1'; pickrun; has "selector fails" "picked=patched"
+selector 'echo missing'; pickrun; has "selector picks a missing engine" "picked=patched"
+selector 'echo ../engine/dx12'; pickrun; has "selector prints a path" "picked=patched"
+cp "$here/bin/arrack-select" "$frepo/bin/arrack-select"; pickrun; has "real selector" "picked=patched"; has "real selector explains itself" "arrack: graphics=patched: "
+rm "$frepo/bin/arrack-select"
 rm -rf "$frepo/engine/patched"
 out=$(env -u ARRACK_ENGINE "$frepo/bin/arrack-run" --appid 620 "$g" 2>&1); has "fallback to run without patched" "picked=run"
 n=$((n+1))

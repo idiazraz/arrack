@@ -11,6 +11,7 @@ Each game has a folder, `steamapps/compatdata/<appid>/`, inside your Steam folde
 | `ARRACK_GPU_LOG=1` | writes failed graphics work to the log |
 | `WINEMSYNC=0` | turns off fast sync (needs the msync patch to matter) |
 | `ARRACK_ENGINE=/path/to/engine` | picks a specific engine (for example `engine/run` or `engine/dx12`) instead of the automatic default |
+| `ARRACK_AUTO_DX12=1` | lets the automatic choice use the [experimental DirectX 12 engine](dx12.md) for games that only have DirectX 12. It can freeze the graphics card |
 | `ARRACK_ARGS=-windowed -novid` | adds launch options to the end of the game's command, split at spaces (no quoting); replaces any from the built-in profile |
 | `ARRACK_OVERLAY=0` | starts the game without the Steam overlay |
 | `ARRACK_FOLLOW_SOUND=0` | keeps sound on the output it started on, instead of moving when you pick another one on the Mac |
@@ -19,6 +20,26 @@ Each game has a folder, `steamapps/compatdata/<appid>/`, inside your Steam folde
 By default (unset), the updated window adapter (`winbridge.dylib`) checks macOS Microphone
 permission without blocking and skips audio input if permission is not granted. This prevents
 hangs during microphone setup while leaving voice chat working once permission is granted.
+
+## How the graphics engine is chosen
+
+1. `ARRACK_ENGINE` in the game's settings, then the game's built-in profile. These always win.
+2. Otherwise `bin/arrack-select` looks at the graphics card and at the DirectX files the game names:
+
+| Game | Graphics card | Choice |
+|---|---|---|
+| DirectX 10 or 11 | Metal 3 (Radeon Vega, RX 5000 and 6000) | DXMT |
+| DirectX 9 or older, OpenGL | any | Wine's own graphics |
+| only DirectX 12 | Metal 3 | the normal engine, or `engine/dx12` with `ARRACK_AUTO_DX12=1` |
+| can't tell, for example a launcher | any | the normal engine, which has both DXMT and Wine's graphics |
+
+The choice and the reason are in `arrack.log`, on the line starting with `arrack: graphics=`.
+
+If an experimental engine picked this way drew nothing, or a Wine program reset the graphics card since it was started, it isn't
+picked for that game again. Delete `arrack-graphics.json` in the game's folder to try again. This can't tell which Wine
+program caused a reset, and closing a game before its first picture also counts.
+
+There is a place in `bin/arrack-select` for [AccelVK](https://github.com/Tesget512/AccelVK). It is switched off and Arrack doesn't include it.
 
 ## Portal 2
 

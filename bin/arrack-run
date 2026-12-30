@@ -25,16 +25,24 @@ else
 fi
 [ -f "$exe" ] || die "game not found: $exe"
 repo=$(cd "$(dirname "$0")/.." && pwd)
+why=
 if [ -n "${ARRACK_ENGINE:-}" ]; then
-    engine=$ARRACK_ENGINE
-elif [ -x "$repo/engine/patched/bin/wine" ]; then
-    engine=$repo/engine/patched
-elif [ "$appid" = 235460 ]; then
-    engine=$repo/engine/mgrr
+    engine=$ARRACK_ENGINE why="chosen in the game's settings, its profile or the environment"
+elif [ "$appid" = 235460 ] && [ ! -x "$repo/engine/patched/bin/wine" ]; then
+    engine=$repo/engine/mgrr why="this game needs a fixed Wine"
     [ -x "$engine/bin/wine" ] || "$(dirname "$0")/build-mgrr"
 else
-    engine=$repo/engine/run
+    # Everything else works without arrack-select, it only picks and explains.
+    engine=$repo/engine/run pick=
+    [ ! -x "$repo/engine/patched/bin/wine" ] || engine=$repo/engine/patched
+    if [ -z "${ARRACK_SETUP:-}" ] && [ -x "$repo/bin/arrack-select" ]; then
+        if [ "$standalone" = 1 ]; then d=${ARRACK_PREFIX:-$root/compatdata/standalone/pfx}; else d=${ARRACK_PREFIX:-$root/compatdata/$appid/pfx}; fi
+        mkdir -p "$(dirname "$d")"
+        pick=$("$repo/bin/arrack-select" --state "$(dirname "$d")/arrack-graphics.json" "$exe") || pick=
+    fi
+    case "$pick" in ''|*[!a-z0-9]*) ;; *) [ ! -x "$repo/engine/$pick/bin/wine" ] || engine=$repo/engine/$pick ;; esac
 fi
+[ -z "$why" ] || echo "arrack: graphics=${engine##*/}: $why" >&2
 wine=$engine/bin/wine
 [ -x "$wine" ] || die "Wine engine not installed at $wine"
 echo "arrack: engine=$engine" >&2

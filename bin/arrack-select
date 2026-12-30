@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Pick the graphics path for a game: prints an engine name, and the reason on stderr.
+
+    arrack-select [--state FILE] GAME.exe
+
+Only asked when neither the player nor a game profile has chosen an engine. It looks at the
+graphics card (from the I/O registry, nothing is drawn) and at the DirectX files the game names.
+FILE remembers the last automatic choice, so an experimental engine that failed isn't picked twice.
+"""
+import json, mmap, os, re, struct, subprocess, sys, time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+REPORTS = Path(os.environ.get('ARRACK_REPORTS') or '/Library/Logs/DiagnosticReports')
+
+# A place for AccelVK, which Arrack doesn't include. It stays off until 'enabled' is set here and
+# the card and macOS version have been tested: add them as ('AMD Navi21', 26).
+ACCELVK = {'enabled': False, 'engine': 'accelvk', 'tested': set()}
+
+APIS = {
+    'DirectX 12': ('d3d12.dll', 'd3d12core.dll'),
+    'DirectX 11': ('d3d11.dll',),
+    'DirectX 10': ('d3d10.dll', 'd3d10_1.dll', 'd3d10core.dll'),
+    'DirectX 9': ('d3d9.dll',),
+    'DirectX 8 or older': ('d3d8.dll', 'ddraw.dll'),
+    'OpenGL': ('opengl32.dll',),
+    'Vulkan': ('vulkan-1.dll',),
+}
+
+
+def imports(path):
+    """Names of the DLLs a Windows program loads, from its normal and delayed import tables."""
+    with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+        pe, = struct.unpack_from('<I', d, 0x3c)
+        if d[:2] != b'MZ' or d[pe:pe + 4] != b'PE\0\0':
+            return set()
+        count, = struct.unpack_from('<H', d, pe + 6)
+        size, = struct.unpack_from('<H', d, pe + 20)
+        opt = pe + 24
+        wide = struct.unpack_from('<H', d, opt)[0] == 0x20b
+        base, = struct.unpack_from('<Q' if wide else '<I', d, opt + (24 if wide else 28))
+        dirs = opt + (112 if wide else 96)
+        ndirs, = struct.unpack_from('<I', d, dirs - 4)
+        sections = [struct.unpack_from('<4I', d, opt + size + 40 * i + 8) for i in range(count)]
+
+        def at(rva):
+            for vsize, start, raw, offset in sections:
+                if start <= rva < start + max(vsize, raw):
+                    return offset + rva - start
+            raise ValueError('address outside the file')
+
+        found = set()
+        # directory number, entry size, where the name is
+        for number, step, name_at in ((1, 20, 12), (13, 32, 4)):
+            if number >= ndirs:
+                continue
+            rva, _ = struct.unpack_from('<II', d, dirs + 8 * number)
+            if not rva:
+                continue
+            entry = at(rva)
+            for _ in range(4096):
+                name, = struct.unpack_from('<I', d, entry + name_at)
+                if not name:
+                    break
+                # Old compilers wrote full addresses in the delayed table.
+                if number == 13 and not struct.unpack_from('<I', d, entry)[0] & 1:
+                    name -= base
+                start = at(name)
+                end = d.find(b'\0', start, start + 256)
+                found.add(d[start:end].decode('ascii', 'replace').lower())
+                entry += step
+        return found
+
+
+def mentions(path):
+    """DirectX versions whose DLL name appears anywhere in the file: engines like Unity load them later."""
+    found = []
+    with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
+        for api in ('DirectX 11', 'DirectX 9'):
+            name = APIS[api][0]
+            for text in (name, name.replace('d3d', 'D3D')):
+                if d.find(text.encode()) >= 0 or d.find(text.encode('utf-16-le')) >= 0:
+                    found.append(api)
+                    break
+    return found
+
+
+def game_apis(exe):
+    """(graphics APIs, files they were found in) for a game and the DLLs next to it that it loads."""
+    def read(function, path):
+        try:
+            return function(path)
+        except (OSError, ValueError, struct.error):
+            return ()
+
+    def ordered(apis):
+        return [a for a in APIS if a in apis]
+
+    dlls = set(read(imports, exe))
+    try:
+        beside = {p.name.lower(): p for p in exe.parent.iterdir()}
+    except OSError:
+        beside = {}
+    files = [exe] + [beside[d] for d in sorted(dlls & beside.keys())]  # for example UnityPlayer.dll
+    weak = {}
+    for group in (files[:1], files[1:]):
+        found = {}
+        for path in group:
+            names = dlls if path == exe else set(read(imports, path))
+            for api, wanted in APIS.items():
+                if names.intersection(wanted):
+                    found.setdefault(api, path.name)
+        if any(a.startswith('DirectX') for a in found):
+            apis = ordered([a for a in found if a.startswith('DirectX')])
+            return apis, found[apis[0]]
+        weak = weak or found
+    # Nothing certain. OpenGL alone says little, as many engines name it and still use DirectX.
+    for path in files:
+        apis = read(mentions, path)
+        if apis:
+            return list(apis), path.name
+    apis = ordered(weak)
+    return apis, weak[apis[0]] if apis else ''
+
+
+def gpu():
+    """(name, Metal 3) of the best graphics card. Metal 3 is None when we don't know the card."""
+    try:
+        text = subprocess.run(['ioreg', '-rc', 'IOAccelerator', '-d1', '-w0'], capture_output=True,
+                              text=True, errors='replace', timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        text = ''
+    cards = []
+    for name in re.findall(r'"IOClass" = "([^"]+)"', text):
+        chip = re.search(r'AMD(?:Radeon)?((?:Navi|Vega)\w*?)GraphicsAccelerator', name)
+        if name.startswith('AMDRadeonX6000'):
+            cards.append((3, 'AMD ' + (chip[1] if chip else 'RDNA'), True))
+        elif name.startswith('AMDRadeonX5000'):
+            cards.append((2, 'AMD ' + (chip[1] if chip else 'Vega'), True))
+        elif re.match(r'AMDRadeonX[34]000', name):
+            cards.append((1, 'older AMD card', False))
+        else:
+            cards.append((0, name, None))
+    return max(cards, key=lambda c: c[0])[1:] if cards else ('unknown graphics card', None)
+
+
+def installed(engine):
+    return os.access(REPO / 'engine' / engine / 'bin/wine', os.X_OK)
+
+
+def failure(state):
+    """Why the last automatically chosen experimental engine shouldn't be used again, or None."""
+    started = state.get('started', 0)
+    for report in REPORTS.glob('*.gpuRestart'):
+        try:
+            if report.stat().st_mtime >= started and re.search(
+                    r'^Application:\s+wine\s*$', report.read_text(errors='replace')[:4096], re.M):
+                return 'the graphics card reset after it was last used'
+        except OSError:
+            pass
+    if os.environ.get('ARRACK_LAST_FRAMES') == '0':
+        return "it didn't draw anything last time"
+    return None
+
+
+def choose(apis, source, card, metal3, macos, failed, allow12, have):
+    """(engine, reason). Pure, so the tests can try any computer."""
+    base = 'patched' if have('patched') else 'run'
+    seen = ' and '.join(apis) + f' (from {source})' if apis else 'no known graphics library named by the game'
+    facts = f'{card}, {seen}'
+    modern = [a for a in apis if a in ('DirectX 10', 'DirectX 11')]
+    only12 = 'DirectX 12' in apis and not modern
+
+    vk = ACCELVK
+    if (vk['enabled'] and (card, macos) in vk['tested']
+            and (modern or only12) and vk['engine'] not in failed and have(vk['engine'])):
+        return vk['engine'], f'{facts}: AccelVK is tested on this card'
+    if only12:
+        if 'dx12' in failed:
+            return base, f"{facts}: not using the DirectX 12 engine because {failed['dx12']}"
+        if not have('dx12'):
+            return base, f'{facts}: the experimental DirectX 12 engine is not installed, see docs/dx12.md'
+        if not allow12:
+            return base, (f'{facts}: the DirectX 12 engine is experimental and can freeze the graphics card, '
+                          'ARRACK_AUTO_DX12=1 allows it')
+        if metal3 is not True:
+            return base, f'{facts}: the DirectX 12 engine needs a card known to have Metal 3'
+        return 'dx12', f'{facts}: experimental DirectX 12 engine, allowed by ARRACK_AUTO_DX12=1'
+    if modern:
+        if metal3 is False:
+            return base, f'{facts}: DXMT needs Metal 3, which this card lacks, so the game may not start'
+        return base, f'{facts}: DXMT'
+    if apis:
+        return base, f"{facts}: Wine's own graphics"
+    return base, f'{facts}: DXMT for DirectX 10 and 11, Wine for the rest'
+
+
+def main():
+    args = sys.argv[1:]
+    state_file = None
+    if args[:1] == ['--state']:
+        state_file, args = Path(args[1]), args[2:]
+    exe = Path(args[0])
+    state = {}
+    if state_file:
+        try:
+            loaded = json.loads(state_file.read_text())
+            state = loaded if isinstance(loaded, dict) else {}
+        except (OSError, ValueError):
+            pass
+    failed = dict(state.get('failed') or {})
+    last = state.get('engine')
+    if last in ('dx12', ACCELVK['engine']) and last not in failed:
+        why = failure(state)
+        if why:
+            failed[last] = why
+
+    try:
+        macos = int(os.uname().release.split('.')[0]) + 1  # Darwin 25 is macOS 26
+    except ValueError:
+        macos = 0
+    apis, source = game_apis(exe)
+    engine, reason = choose(apis, source, *gpu(), macos, failed,
+                            os.environ.get('ARRACK_AUTO_DX12') == '1', installed)
+    if state_file and (engine in ('dx12', ACCELVK['engine']) or failed or last):
+        new = {'engine': engine, 'started': int(time.time()), 'failed': failed}
+        try:
+            temp = state_file.with_suffix('.new')
+            temp.write_text(json.dumps(new) + '\n')
+            temp.replace(state_file)
+        except OSError as e:
+            print(f"arrack: couldn't remember the graphics choice: {e}", file=sys.stderr)
+    print(f'arrack: graphics={engine}: {reason}', file=sys.stderr)
+    print(engine)
+
+
+if __name__ == '__main__':
+    main()
