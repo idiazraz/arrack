@@ -211,10 +211,12 @@ put() { # source, target
     [ -f "$1" ] || die "engine file missing: $1, run bin/build-engine"
     cmp -s "$1" "$2" || { mkdir -p "$(dirname "$2")"; cp -c "$1" "$2.new" 2>/dev/null || cp "$1" "$2.new"; mv -f "$2.new" "$2"; }
 }
-put "$win/x86_64-windows/lsteamclient.dll" "$c/windows/system32/lsteamclient.dll"
-put "$win/i386-windows/lsteamclient.dll" "$c/windows/syswow64/lsteamclient.dll"
-steam="$c/Program Files (x86)/Steam"
-for f in steam.exe steamclient.dll steamclient64.dll; do put "$engine/lib/winsteam/$f" "$steam/$f"; done
+if [ "$standalone" != 1 ]; then
+    put "$win/x86_64-windows/lsteamclient.dll" "$c/windows/system32/lsteamclient.dll"
+    put "$win/i386-windows/lsteamclient.dll" "$c/windows/syswow64/lsteamclient.dll"
+    steam="$c/Program Files (x86)/Steam"
+    for f in steam.exe steamclient.dll steamclient64.dll; do put "$engine/lib/winsteam/$f" "$steam/$f"; done
+fi
 
 # Keep Wine as Steam's child. The recorder watches this PID across exec and
 # flushes its own file off the render thread, even if frames stop arriving.

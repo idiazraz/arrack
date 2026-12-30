@@ -15,7 +15,7 @@ enum WizardStep: Int, CaseIterable, Identifiable {
         case .coreEngine: return "Core & Engine"
         case .steamLinks: return "Steam Links"
         case .startSteam: return "Launch Steam"
-        case .ready: return "Ready"
+        case .ready: return "Review"
         }
     }
 
@@ -25,7 +25,7 @@ enum WizardStep: Int, CaseIterable, Identifiable {
         case .coreEngine: return "Core Libraries & Wine Engine"
         case .steamLinks: return "Connect Steam Links"
         case .startSteam: return "Start Steam with Arrack"
-        case .ready: return "You're Ready to Play"
+        case .ready: return "Setup review"
         }
     }
 
@@ -40,7 +40,7 @@ enum WizardStep: Int, CaseIterable, Identifiable {
         case .startSteam:
             return "Launch Steam through Arrack so Steam Play is switched on in memory for your Windows library."
         case .ready:
-            return "Everything is checked and wired up. Open your library, pick a game, and hit Play."
+            return "Check the default engine and Steam Play files before finishing."
         }
     }
 }
@@ -84,12 +84,19 @@ struct SetupWizardView: View {
                         let isCurrent = s == step
                         let isPast = s.rawValue < step.rawValue
                         Button {
-                            step = s
+                            if s == .ready {
+                                Task {
+                                    await store.refreshSetupStatus()
+                                    step = .ready
+                                }
+                            } else {
+                                step = s
+                            }
                         } label: {
                             VStack(alignment: .leading, spacing: 5) {
                                 Capsule()
                                     .fill(isCurrent ? ArrackTheme.amberBright
-                                          : (isPast ? Color(red: 0.24, green: 0.80, blue: 0.50) : ArrackTheme.hairline))
+                                          : (isPast ? ArrackTheme.textSecondary : ArrackTheme.hairline))
                                     .frame(height: 3.5)
                                 Text(s.shortTitle)
                                     .font(.system(size: 10.5, weight: isCurrent ? .semibold : .regular))
@@ -112,7 +119,7 @@ struct SetupWizardView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(step.headline)
+                        Text(step == .ready && !store.canFinishSetup ? "Setup needs attention" : step.headline)
                             .font(.system(size: 20, weight: .semibold, design: .serif))
                             .foregroundColor(ArrackTheme.textPrimary)
                         Text(step.subtitle)
@@ -179,7 +186,18 @@ struct SetupWizardView: View {
                         .padding(.trailing, 8)
                 }
 
-                if step == .ready {
+                if step == .ready && !store.canFinishSetup {
+                    if store.installation?.standaloneOK == true && store.doctorPassed {
+                        Button("Standalone only") { store.showSetupWizard = false }
+                    }
+                    Button("Check again") { Task { await store.refreshSetupStatus() } }
+                    Button("Review setup") {
+                        if !store.steamFilesOK { step = .coreEngine }
+                        else if !store.doctorPassed { step = .macCheck }
+                        else if !store.steamInstalled { step = .steamLinks }
+                        else { step = .startSteam }
+                    }
+                } else if step == .ready {
                     Button {
                         store.markSetupComplete()
                     } label: {
@@ -195,7 +213,14 @@ struct SetupWizardView: View {
                 } else {
                     Button {
                         if let next = WizardStep(rawValue: step.rawValue + 1) {
-                            step = next
+                            if next == .ready {
+                                Task {
+                                    await store.refreshSetupStatus()
+                                    step = .ready
+                                }
+                            } else {
+                                step = next
+                            }
                         }
                     } label: {
                         Text("Continue")
@@ -244,31 +269,44 @@ struct SetupWizardView: View {
         }
     }
 
+    @ViewBuilder private var fileChecks: some View {
+        if let files = store.installation {
+            WizardStatusRow(ok: files.standaloneOK, title: "Standalone games",
+                            detail: files.runtime?.detail ?? "Wine and DXMT found in engine/\(files.engine).")
+            WizardStatusRow(ok: files.problem == nil, title: "Steam Play files",
+                            detail: files.problem?.detail ?? "Core files, Steam bridge and helpers are installed.")
+            if let issue = files.problem {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Quit games. Run this in Terminal from the Arrack folder, then check again.")
+                        .font(.system(size: 12))
+                    Text(issue.repair)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundColor(ArrackTheme.amberBright)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } else {
+            Text("Checking installation…")
+        }
+    }
+
     private var coreEngineBody: some View {
         VStack(alignment: .leading, spacing: 10) {
-            WizardStatusRow(
-                ok: store.coreLibrariesReady,
-                title: "Core Arrack Libraries",
-                detail: store.coreLibrariesReady ? "arrack-addon.dylib and winbridge.dylib are ready." : "Not compiled yet. Click 'Build Core' below."
-            )
-            WizardStatusRow(
-                ok: !store.availableEngines.isEmpty,
-                title: "Wine & DXMT Engine",
-                detail: store.availableEngines.isEmpty
-                    ? "No engine found in engine/. Click 'Build Engine' to set up Wine and DXMT."
-                    : "Installed engines: \(store.availableEngines.joined(separator: ", "))"
-            )
+            fileChecks
             HStack(spacing: 10) {
-                Button("Build Core (make all)") {
+                Button("Rebuild core") {
                     Task { await store.repairCoreBuild() }
                 }
                 .disabled(store.isBusy)
 
-                Button("Build Engine (bin/build-engine)") {
+                Button("Build base engine") {
                     Task { await store.buildEngine() }
                 }
                 .disabled(store.isBusy)
 
+                Button("Check again") { Task { await store.refreshSetupStatus() } }
+                    .disabled(store.isBusy)
                 Spacer()
             }
             .padding(.top, 4)
@@ -310,6 +348,9 @@ struct SetupWizardView: View {
 
     private var startSteamBody: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !store.steamFilesOK {
+                Button("Review missing files in Core & Engine") { step = .coreEngine }
+            }
             WizardStatusRow(
                 ok: store.steamHasArrack,
                 title: "Live Steam + Arrack Session",
@@ -323,13 +364,13 @@ struct SetupWizardView: View {
                 Button(store.steamHasArrack ? "Bring Steam Forward" : "Start Steam with Arrack") {
                     Task { await store.launchSteamWithArrack(restart: false) }
                 }
-                .disabled(store.isBusy)
+                .disabled(store.isBusy || !store.steamFilesOK || !store.steamInstalled || !store.doctorPassed)
 
                 if store.steamRunning && !store.steamHasArrack {
                     Button("Restart Steam with Arrack") {
                         Task { await store.launchSteamWithArrack(restart: true) }
                     }
-                    .disabled(store.isBusy)
+                    .disabled(store.isBusy || !store.steamFilesOK || !store.steamInstalled || !store.doctorPassed)
                 }
 
                 Button("Recheck") {
@@ -345,15 +386,22 @@ struct SetupWizardView: View {
 
     private var readyBody: some View {
         VStack(alignment: .leading, spacing: 10) {
-            WizardStatusRow(ok: store.doctorPassed, title: "Mac Hardware", detail: store.doctorPassed ? "Passed Metal 3 & x86_64 checks" : "Needs attention in Setup & Repair")
-            WizardStatusRow(ok: store.coreLibrariesReady && !store.availableEngines.isEmpty, title: "Arrack Core & Engine", detail: store.availableEngines.isEmpty ? "Engine still needed" : "Ready (\(store.availableEngines.joined(separator: ", ")))")
-            WizardStatusRow(ok: urlHandlerOK, title: "Steam Links", detail: urlHandlerOK ? "Handled by Arrack" : "Handled by \(store.defaultURLHandler)")
-            WizardStatusRow(ok: store.steamHasArrack, title: "Steam Session", detail: store.steamHasArrack ? "Steam + Arrack is live" : "Launch Steam anytime from the sidebar")
-
-            Text("You can replay this setup wizard anytime from the Setup & Repair tab.")
-                .font(.system(size: 11.5))
-                .foregroundColor(ArrackTheme.textSecondary)
-                .padding(.top, 4)
+            if let error = store.markerError {
+                Text(error).foregroundColor(ArrackTheme.amberBright)
+            }
+            fileChecks
+            if store.steamFilesOK {
+                WizardStatusRow(ok: store.doctorPassed, title: "Mac hardware",
+                                detail: store.doctorPassed ? "Mac checks passed." : "Review the Mac check before continuing.")
+                WizardStatusRow(ok: store.steamInstalled && (!store.steamRunning || store.steamHasArrack),
+                                title: "Steam for Mac",
+                                detail: !store.steamInstalled ? "Install Steam and open it once to finish updating."
+                                    : store.steamHasArrack ? "Steam is running with Arrack."
+                                    : store.steamRunning ? "Restart Steam with Arrack." : "Start Steam from Arrack when you want to play.")
+                if !urlHandlerOK {
+                    Text("Steam shortcuts still open outside Arrack.").foregroundColor(ArrackTheme.textSecondary)
+                }
+            }
         }
     }
 }

@@ -89,9 +89,7 @@ exit 9
 W
 printf '#!/bin/bash\n' > "$ARRACK_ENGINE/bin/wineserver"
 chmod +x "$ARRACK_ENGINE/bin/wine" "$ARRACK_ENGINE/bin/wineserver"
-for f in wine/x86_64-windows/lsteamclient.dll wine/i386-windows/lsteamclient.dll winsteam/steam.exe winsteam/steamclient.dll winsteam/steamclient64.dll; do
-    echo "$f" > "$ARRACK_ENGINE/lib/$f"
-done
+# No Steam bridge or winsteam helpers in a standalone installation.
 g="$t/game/demo.exe"; touch "$g"
 
 out=$(ARRACK_HUD=1 ARRACK_PREFIX="$t/pfx" "$here/bin/arrack-run" --standalone "$g" --windowed 2>&1); rc=$?

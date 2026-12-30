@@ -116,6 +116,10 @@ build/ArrackApp: $(APP_SOURCES) | build
 	swiftc -target x86_64-apple-macosx15.0 -O -parse-as-library -framework Cocoa -framework SwiftUI -framework UniformTypeIdentifiers -framework CoreServices -o $@ $(APP_SOURCES)
 .PHONY: app test-app
 app: build/ArrackApp
-test-app: build/ArrackApp
+test-app: build/ArrackApp build/setup-readiness
+	build/setup-readiness
 	build/ArrackApp --self-test
 	tests/app.sh
+
+build/setup-readiness: tests/setup-readiness.swift app/Sources/SetupReadiness.swift app/Sources/ArrackBackend.swift app/Sources/Models.swift app/Sources/PerformanceOverlay.swift | build
+	swiftc -target x86_64-apple-macosx15.0 -parse-as-library -o $@ $^

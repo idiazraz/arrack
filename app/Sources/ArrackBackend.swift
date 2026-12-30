@@ -93,7 +93,13 @@ final class ArrackStore: ObservableObject {
     @Published var steamRunning: Bool = false
     @Published var steamHasArrack: Bool = false
     @Published var defaultURLHandler: String = ""
-    @Published var availableEngines: [String] = []
+    @Published var installation: SetupReadiness?
+    @Published var markerError: String?
+
+    var steamFilesOK: Bool { installation != nil && installation?.problem == nil }
+    var canFinishSetup: Bool {
+        steamFilesOK && doctorPassed && steamInstalled && (!steamRunning || steamHasArrack) && !isBusy
+    }
     @Published var statusBanner: String? = nil
     @Published var isBusy: Bool = false
     @Published var reportText: String = ""
@@ -102,7 +108,6 @@ final class ArrackStore: ObservableObject {
     @Published var showSetupWizard: Bool = false
     @Published var hasCompletedSetup: Bool = false
     @Published var wizardLog: String = ""
-    @Published var coreLibrariesReady: Bool = false
     @Published var steamInstalled: Bool = false
     @Published var doctorPassed: Bool = false
     @Published var overlayEnabled: Bool = false {
@@ -122,9 +127,11 @@ final class ArrackStore: ObservableObject {
     private var profilesMap: [String: ProfilesDB.Profile] = [:]
     private let overlayController = PerformanceOverlayController()
 
-    init() {
+    init(root: String? = nil, support: String? = nil) {
         let fm = FileManager.default
-        if let configured = Bundle.main.object(forInfoDictionaryKey: "ArrackRoot") as? String,
+        if let root {
+            self.arrackRoot = root
+        } else if let configured = Bundle.main.object(forInfoDictionaryKey: "ArrackRoot") as? String,
            fm.fileExists(atPath: configured) {
             self.arrackRoot = configured
         } else if fm.fileExists(atPath: fm.currentDirectoryPath + "/bin/arrack-run") {
@@ -132,10 +139,13 @@ final class ArrackStore: ObservableObject {
         } else {
             self.arrackRoot = (NSHomeDirectory() as NSString).appendingPathComponent("Arrack")
         }
-        self.arrackSupportDir = (NSHomeDirectory() as NSString)
+        self.arrackSupportDir = support ?? (NSHomeDirectory() as NSString)
             .appendingPathComponent("Library/Application Support/Arrack")
         try? fm.createDirectory(atPath: arrackSupportDir, withIntermediateDirectories: true)
-        self.hasCompletedSetup = fm.fileExists(atPath: self.setupMarkerPath)
+        if let data = fm.contents(atPath: setupMarkerPath),
+           let marker = try? JSONDecoder().decode([String: String].self, from: data) {
+            hasCompletedSetup = marker["completedAt"] != nil && marker["version"] != nil
+        }
         if CommandLine.arguments.contains("--wizard") {
             self.showSetupWizard = true
         }
@@ -172,7 +182,7 @@ final class ArrackStore: ObservableObject {
         // Check Steam process, engines, URL handler, doctor
         await refreshSetupStatus()
 
-        if !hasCompletedSetup || !coreLibrariesReady || availableEngines.isEmpty {
+        if !hasCompletedSetup || !steamFilesOK {
             showSetupWizard = true
         }
 
@@ -213,33 +223,18 @@ final class ArrackStore: ObservableObject {
 
         // 2. Core binaries
         self.doctorPassed = docOK
-        let addonOK = fm.fileExists(atPath: "\(root)/build/arrack-addon.dylib")
-        let bridgeOK = fm.fileExists(atPath: "\(root)/build/winbridge.dylib")
-        self.coreLibrariesReady = addonOK && bridgeOK
-        checks.append(SetupCheckItem(
-            title: "Core Arrack Libraries",
-            ok: addonOK && bridgeOK,
-            detail: (addonOK && bridgeOK) ? "arrack-addon.dylib and winbridge.dylib ready" : "Missing compiled libraries — run Repair Build"
-        ))
-
-        // 3. Engines
-        var engs: [String] = []
-        for name in ["patched", "run", "dx12", "mgrr"] {
-            if fm.isExecutableFile(atPath: "\(root)/engine/\(name)/bin/wine") {
-                engs.append(name)
-            }
-        }
-        self.availableEngines = engs
-        checks.append(SetupCheckItem(
-            title: "Wine & DXMT Engines",
-            ok: !engs.isEmpty,
-            detail: engs.isEmpty ? "No engine installed (run bin/build-engine)" : "Available: \(engs.joined(separator: ", "))"
-        ))
+        let files = SetupReadiness(root: root)
+        installation = files
+        checks.append(SetupCheckItem(title: "Standalone engine", ok: files.standaloneOK,
+                                     detail: files.runtime?.detail ?? "Wine and DXMT found in \(files.engine)."))
+        checks.append(SetupCheckItem(title: "Steam Play files", ok: files.problem == nil,
+                                     detail: files.problem.map { $0.detail + " " + $0.repair } ?? "Bridge and helpers found."))
 
         // 4. Steam installation & live Arrack session
         let steamBin = (NSHomeDirectory() as NSString)
             .appendingPathComponent("Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx")
-        let steamInstalled = fm.isExecutableFile(atPath: steamBin)
+        let steamInstalled = fm.isExecutableFile(atPath: steamBin) &&
+            fm.isReadableFile(atPath: (steamBin as NSString).deletingLastPathComponent + "/steamclient.dylib")
         self.steamInstalled = steamInstalled
         let pgrep = await ShellRunner.run("/usr/bin/pgrep", args: ["-x", "steam_osx"])
         let pid = pgrep.output.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespaces) ?? ""
@@ -483,13 +478,11 @@ final class ArrackStore: ObservableObject {
     func repairCoreBuild() async {
         isBusy = true
         defer { isBusy = false }
-        wizardLog = "Running make all...\n"
-        let res = await ShellRunner.run("/usr/bin/make", args: ["all"], cwd: arrackRoot)
+        wizardLog = "Running make -B all...\n"
+        let res = await ShellRunner.run("/usr/bin/make", args: ["-B", "all"], cwd: arrackRoot)
         wizardLog += res.output.isEmpty ? "(completed with status \(res.status))" : res.output
         if res.status == 0 {
-            let myID = Bundle.main.bundleIdentifier ?? "local.arrack.steam"
-            _ = URLHandlerBridge.setDefaultHandler(bundleID: myID)
-            statusBanner = "Core libraries rebuilt and steam:// links registered."
+            statusBanner = "Core libraries rebuilt. Check the engine and Steam bridge next."
         } else {
             statusBanner = "Repair build failed: \(res.output)"
         }
@@ -507,11 +500,21 @@ final class ArrackStore: ObservableObject {
     }
 
     func markSetupComplete() {
+        // Files can change while the final page is open, even after a previous successful setup.
+        installation = SetupReadiness(root: arrackRoot)
+        hasCompletedSetup = false
+        markerError = nil
+        guard canFinishSetup else { return }
         let payload = "{\"completedAt\":\"" + ISO8601DateFormatter().string(from: Date()) + "\",\"version\":\"0.3.0-alpha\"}\n"
-        try? payload.write(toFile: setupMarkerPath, atomically: true, encoding: .utf8)
+        do {
+            try payload.write(toFile: setupMarkerPath, atomically: true, encoding: .utf8)
+        } catch {
+            markerError = "Could not save setup. Check folder permissions and free space, then try again."
+            return
+        }
         hasCompletedSetup = true
         showSetupWizard = false
-        statusBanner = "Arrack setup complete. Pick any game and hit Play."
+        statusBanner = "Setup saved."
     }
 
     func resetSetupMarker() {
