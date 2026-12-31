@@ -451,7 +451,7 @@ final class ArrackStore: ObservableObject {
         }
         if let env = prof.env {
             if env["WINEMSYNC"] == "0" { s.disableFastSync = true }
-            if env["ARRACK_CPUS"] == "0" { s.allCPUs = true }
+            if let cores = env["ARRACK_CPUS"].flatMap({ Int($0) }), cores >= 0 { s.cpuCores = cores }
             if env["ARRACK_ALT_TAB"] == "0" { s.gameAltTab = true }
             if env["ARRACK_GPU_LOG"] == "1" { s.gpuErrorLog = true }
             if env["ARRACK_HUD"] == "1" { s.showMetalHUD = true }

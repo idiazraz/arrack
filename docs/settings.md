@@ -5,7 +5,7 @@ Each game has a folder, `steamapps/compatdata/<appid>/`, inside your Steam folde
 
 | Setting | What it does |
 |---|---|
-| `ARRACK_CPUS=0` | shows the game all processor threads (normally at most 12) |
+| `ARRACK_CPUS=4` | shows the game this many processor cores (normally at most 12; `0` shows all). Games that start a worker per core can run faster with fewer. In the launcher: **Processor cores the game sees** |
 | `ARRACK_ALT_TAB=0` | leaves Alt+Tab to the game |
 | `ARRACK_SCREEN=2560x1440` | shows the game a main screen this wide while the Mac keeps its own display mode, so a scaled (HiDPI) desktop and the other monitors stay as they are; choose borderless in the game. macOS scales the picture to fit, which can look slightly softer than the panel's native mode |
 | `ARRACK_GPU_LOG=1` | writes failed graphics work to the log |

@@ -17,9 +17,9 @@ Choose **Play** on a game card, or open the artwork or title for details. The ga
 
 ## Settings and frame rate
 
-**Settings** includes a frame limit (blank for no limit, otherwise at least 10 FPS), Apple’s graphics overlay and microphone access. **Advanced** contains engine, syncing, CPU, Alt+Tab, graphics logging and profile options. Changes take effect on the next launch. **Apply profile now** writes the built-in settings immediately.
+**Settings** includes a frame limit (blank for no limit, otherwise at least 10 FPS), how many processor cores the game sees, the screen size it sees, launch options, Apple’s graphics overlay and microphone access. **Advanced** contains engine, syncing, Alt+Tab, graphics logging and profile options. Changes take effect on the next launch. **Apply profile now** writes the built-in settings immediately.
 
-Steam games use `steamapps/compatdata/<appid>/settings`. Verified defaults from [profiles](../profiles/profiles.json) load before user settings. You can inspect them with `bin/arrack-profile`. The editor supports `ARRACK_ENGINE`, `ARRACK_HUD`, `ARRACK_FPS_CAP`, `WINEMSYNC`, `ARRACK_CPUS`, `ARRACK_ALT_TAB`, `ARRACK_GPU_LOG`, `ARRACK_DISABLE_MIC` and `ARRACK_NO_PROFILE`.
+Steam games use `steamapps/compatdata/<appid>/settings`. Verified defaults from [profiles](../profiles/profiles.json) load before user settings. You can inspect them with `bin/arrack-profile`. The editor supports `ARRACK_ENGINE`, `ARRACK_HUD`, `ARRACK_FPS_CAP`, `WINEMSYNC`, `ARRACK_CPUS`, `ARRACK_SCREEN`, `ARRACK_ARGS`, `ARRACK_ALT_TAB`, `ARRACK_GPU_LOG`, `ARRACK_DISABLE_MIC` and `ARRACK_NO_PROFILE`.
 
 **Last sample** shows the most recent local frames per second (FPS). **Test average** comes from the compatibility record when no sample is available. **Watch FPS** follows that game in a floating panel with worst frame time in milliseconds and audio gaps. **Last** marks stale readings. Toggle the panel in the sidebar. Reduce Motion hides its moving graph and Reduce Transparency makes the backdrop opaque.
 

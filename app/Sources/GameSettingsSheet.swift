@@ -8,6 +8,7 @@ struct GameSettingsSheet: View {
     @State private var advanced = false
 
     @State private var saveError: String?
+    private let threads = ProcessInfo.processInfo.processorCount
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -19,7 +20,23 @@ struct GameSettingsSheet: View {
                         .multilineTextAlignment(.trailing)
                         .accessibilityLabel("Frame rate limit in frames per second")
                     if !settings.validCap { Text("Enter a whole number of at least 10 or leave it blank.").foregroundStyle(CompatStatus.blocked.color) }
+                    Picker("Processor cores the game sees", selection: $settings.cpuCores) {
+                        Text(threads > 12 ? "Automatic (12)" : "Automatic (all \(threads))").tag(Int?.none)
+                        ForEach(settings.cpuChoices(threads: threads), id: \.self) { Text("\($0)").tag(Int?.some($0)) }
+                        Text("All (\(threads))").tag(Int?.some(0))
+                    }
+                    Text("Some games start too many workers on a Mac with many cores and run faster with 4 to 8. The game sizes itself to this number, but isn’t held to particular cores.")
+                        .font(.caption).foregroundStyle(ArrackTheme.textSecondary)
                     Toggle("Show Apple’s frame rate and timing overlay", isOn: $settings.showMetalHUD)
+                }
+                Section("Display and launch") {
+                    TextField("Screen size the game sees", text: $settings.screenSize, prompt: Text("Same as the Mac"))
+                        .multilineTextAlignment(.trailing)
+                        .help("For example 2560x1440. The Mac keeps its own display mode. Choose borderless in the game.")
+                    if !settings.validScreenSize { Text("Enter a size like 2560x1440 or leave it blank.").foregroundStyle(CompatStatus.blocked.color) }
+                    TextField("Launch options", text: $settings.launchOptions, prompt: Text("None"))
+                        .multilineTextAlignment(.trailing)
+                        .help("Added to the end of the game’s command, for example -windowed -novid. Replaces options from the built-in settings.")
                 }
                 Picker("Microphone", selection: $settings.micPolicy) {
                     ForEach(MicPolicy.allCases) { Text($0.label).tag($0) }
@@ -44,7 +61,6 @@ struct GameSettingsSheet: View {
                         Text("A custom engine is set in your settings file.").foregroundStyle(ArrackTheme.textSecondary)
                     }
                     Toggle("Turn off fast syncing if menus freeze", isOn: $settings.disableFastSync)
-                    Toggle("Use all CPU threads", isOn: $settings.allCPUs)
                     Toggle("Let the game handle Alt+Tab", isOn: $settings.gameAltTab)
                     Toggle("Record graphics errors in the game log", isOn: $settings.gpuErrorLog)
                     if game.hasProfile { Toggle("Ignore built-in settings", isOn: $settings.disableProfile) }
@@ -60,10 +76,10 @@ struct GameSettingsSheet: View {
                         try store.saveSettings(settings, for: game)
                         dismiss()
                     } catch { saveError = error.localizedDescription }
-                }.keyboardShortcut(.defaultAction).disabled(!settings.validCap)
+                }.keyboardShortcut(.defaultAction).disabled(!settings.isValid)
             }
         }
-        .padding(22).frame(width: 570, height: 550)
+        .padding(22).frame(width: 570, height: 640)
         .background(ArrackTheme.obsidianBg)
         .alert("Couldn’t save game settings", isPresented: Binding(
             get: { saveError != nil }, set: { if !$0 { saveError = nil } }

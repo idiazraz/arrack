@@ -37,6 +37,19 @@ struct LauncherProbe {
             print("limit [\(cap)]: \(GameSettings(fpsCap: cap).validCap)")
         }
 
+        let file = "\(CommandLine.arguments[1])/settings-probe"
+        func saved(_ text: String) -> String {
+            try? text.write(toFile: file, atomically: true, encoding: .utf8)
+            return GameSettings.load(from: file, arrackRoot: "/a").serialize(arrackRoot: "/a").replacingOccurrences(of: "\n", with: ";")
+        }
+        print("cores kept=\(saved("ARRACK_CPUS=4\n")), all=\(saved("ARRACK_CPUS=0\n")), odd=\(saved("ARRACK_CPUS=many\n")), none=[\(saved(""))]")
+        print("cores replaced=\(GameSettings(cpuCores: 6, extraLines: ["ARRACK_CPUS=many", "OTHER=1"]).serialize(arrackRoot: "/a").replacingOccurrences(of: "\n", with: ";"))")
+        print("display kept=\(saved("OTHER=1\nARRACK_SCREEN=2560x1440\nARRACK_ARGS=-dir=a -novid\n"))")
+        print("core choices=\(GameSettings().cpuChoices(threads: 8)) \(GameSettings(cpuCores: 5).cpuChoices(threads: 32))")
+        for size in ["", "2560x1440", "2560", "wide", "2560x"] {
+            print("screen [\(size)]: \(GameSettings(screenSize: size).validScreenSize)")
+        }
+
         guard let game = games.first(where: { $0.appid == 1 }) else { exit(1) }
         let store = ArrackStore()
         do {

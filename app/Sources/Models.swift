@@ -191,7 +191,10 @@ struct GameSettings: Equatable {
     var disableFastSync: Bool = false
     var showMetalHUD: Bool = false
     var fpsCap: String = ""
-    var allCPUs: Bool = false
+    /// Processor cores the game sees: nil for Arrack's default, 0 for all of them.
+    var cpuCores: Int?
+    var screenSize: String = ""
+    var launchOptions: String = ""
     var gameAltTab: Bool = false
     var gpuErrorLog: Bool = false
     var micPolicy: MicPolicy = .safeGuard
@@ -201,6 +204,20 @@ struct GameSettings: Equatable {
     var validCap: Bool {
         let cap = fpsCap.trimmingCharacters(in: .whitespaces)
         return cap.isEmpty || (Int(cap) ?? 0) >= 10
+    }
+
+    var validScreenSize: Bool {
+        let size = screenSize.trimmingCharacters(in: .whitespaces)
+        return size.isEmpty || size.range(of: "^[1-9][0-9]{2,4}(x[1-9][0-9]{2,4})?$", options: .regularExpression) != nil
+    }
+
+    var isValid: Bool { validCap && validScreenSize }
+
+    /// What the core menu offers on a Mac with this many processor threads.
+    func cpuChoices(threads: Int) -> [Int] {
+        var choices = Set([2, 4, 6, 8, 12, 16, 24].filter { $0 < threads })
+        if let cpuCores, cpuCores > 0 { choices.insert(cpuCores) }
+        return choices.sorted()
     }
 
     static func load(from path: String, arrackRoot: String) -> GameSettings {
@@ -237,7 +254,11 @@ struct GameSettings: Equatable {
             case "ARRACK_FPS_CAP":
                 s.fpsCap = val
             case "ARRACK_CPUS":
-                s.allCPUs = (val == "0")
+                if let cores = Int(val), cores >= 0 { s.cpuCores = cores } else { s.extraLines.append(line) }
+            case "ARRACK_SCREEN":
+                s.screenSize = val
+            case "ARRACK_ARGS":
+                s.launchOptions = val
             case "ARRACK_ALT_TAB":
                 s.gameAltTab = (val == "0")
             case "ARRACK_GPU_LOG":
@@ -267,14 +288,19 @@ struct GameSettings: Equatable {
         if !capTrimmed.isEmpty, Int(capTrimmed) != nil {
             lines.append("ARRACK_FPS_CAP=\(capTrimmed)")
         }
-        if allCPUs { lines.append("ARRACK_CPUS=0") }
+        if let cpuCores { lines.append("ARRACK_CPUS=\(cpuCores)") }
+        let screen = screenSize.trimmingCharacters(in: .whitespaces)
+        if !screen.isEmpty { lines.append("ARRACK_SCREEN=\(screen)") }
+        let options = launchOptions.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        if !options.isEmpty { lines.append("ARRACK_ARGS=\(options)") }
         if gameAltTab { lines.append("ARRACK_ALT_TAB=0") }
         if gpuErrorLog { lines.append("ARRACK_GPU_LOG=1") }
         if micPolicy != .safeGuard {
             lines.append("ARRACK_DISABLE_MIC=\(micPolicy.rawValue)")
         }
         if disableProfile { lines.append("ARRACK_NO_PROFILE=1") }
-        lines.append(contentsOf: extraLines)
+        // An unreadable core limit is kept only until a new one is chosen.
+        lines.append(contentsOf: extraLines.filter { cpuCores == nil || !$0.trimmingCharacters(in: .whitespaces).hasPrefix("ARRACK_CPUS=") })
         return lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n"
     }
 }
