@@ -81,7 +81,7 @@ struct ArrackLauncherApp: App {
             exit(URLHandlerBridge.setDefaultHandler(bundleID: URLHandlerBridge.steamBundleID))
         }
         if args.contains("--version") {
-            print("Arrack 0.3.0-alpha")
+            print("Arrack 0.4.0-alpha")
             exit(0)
         }
         if args.contains("--self-test") {

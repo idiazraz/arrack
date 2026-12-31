@@ -1,6 +1,6 @@
-# The Arrack app (`v0.3.0-alpha`)
+# The Arrack app (`v0.4.0-alpha`)
 
-`bin/install-app` builds and installs the native macOS SwiftUI launcher at `~/Applications/Arrack.app` and registers it for `steam://` and `steamlink://` links.
+`bin/install-app` builds and installs the native macOS SwiftUI launcher at `~/Applications/Arrack.app` and registers it for `steam://`, `steamlink://` and Nexus Mods (`nxm://`) links.
 
 Opening Arrack takes you to **Library** after setup. Opening a Steam shortcut sends it to Steam with Arrack enabled. The launcher uses a dark appearance in both macOS themes.
 
