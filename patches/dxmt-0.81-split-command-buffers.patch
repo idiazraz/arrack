@@ -1,0 +1,315 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index 331968d..8ddbc5a 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -1490,6 +1490,38 @@ public:
+         fn(g * PatchPerGroup, i, std::min(groups_per_part, groups - g), std::min(instances, InstanceCount - i));
+   }
+ 
++  // Too many of these parts in one render pass can hang an AMD GPU, so start a new pass in time. DXMT
++  // joins passes again if the draw turns out to need fewer parts than estimated here.
++  // Calls fn(first part, end) after preparing the pass.
++  template <bool IndexedDraw, typename Fn>
++  void
++  SplitTessellationPasses(uint32_t PatchCount, uint32_t InstanceCount, Fn &&fn) {
++    if (max_object_threadgroups_ == -1ull)
++      return fn(0u, ~0u);
++    auto &hull = GetManagedShader<PipelineStage::Hull>()->reflection();
++    // As in d3d11_pipeline_ts.cpp, which may choose a lower value but not a higher one.
++    uint32_t pieces = 1;
++    while (pieces < 16 && pieces < hull.Tessellator.MaxFactor + 1)
++      pieces <<= 1;
++    uint32_t patch_per_group = 32 / hull.ThreadsPerPatch, parts = 0;
++    SplitTessellationDraw(
++        PatchCount, InstanceCount, patch_per_group,
++        MaxTessellationGroups(max_object_threadgroups_, (pieces + 1) * patch_per_group),
++        [&](uint32_t, uint32_t, uint32_t, uint32_t) { parts++; }
++    );
++    for (uint32_t first = 0; first < parts;) {
++      uint32_t count = std::min<uint32_t>(parts - first, kMaxTessellationDraws);
++      if (tessellation_draws_in_pass_ + count > kMaxTessellationDraws) {
++        InvalidateCurrentPass(true);
++        if (PreDraw<IndexedDraw>() != DrawCallStatus::Tessellation)
++          return;
++      }
++      tessellation_draws_in_pass_ += count;
++      fn(first, first + count < parts ? first + count : ~0u);
++      first += count;
++    }
++  }
++
+   void
+   TessellationDraw(
+       UINT NumControlPoint, UINT VertexCountPerInstance, UINT InstanceCount, UINT StartVertexLocation,
+@@ -1498,6 +1530,7 @@ public:
+     auto PatchCountPerInstance = VertexCountPerInstance / NumControlPoint;
+     if (!PatchCountPerInstance || !InstanceCount)
+       return;
++    SplitTessellationPasses<false>(PatchCountPerInstance, InstanceCount, [&](uint32_t first_part, uint32_t end_part) {
+     auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
+     EmitOP([=](ArgumentEncodingContext &enc) {
+@@ -1510,10 +1543,15 @@ public:
+       auto PatchPerGroup = 32 / ThreadsPerPatch;
+       enc.bumpVisibilityResultOffset();
+       enc.resolveRenderPassBarrier();
++      uint32_t part_index = 0;
+       SplitTessellationDraw(
+           PatchCountPerInstance, InstanceCount, PatchPerGroup,
+           MaxTessellationGroups(max_object_threadgroups, enc.tess_max_pieces_per_patch * PatchPerGroup),
+           [&](uint32_t patch, uint32_t instance, uint32_t groups, uint32_t instances) {
++            if (uint32_t i = part_index++; i < first_part || i >= end_part)
++              return;
++            if (max_object_threadgroups != -1ull)
++              enc.currentRenderEncoder()->tessellation_draws++;
+             auto &part = enc.encodeRenderCommand<wmtcmd_render_dxmt_draw_part>();
+             part.type = WMTRenderCommandDXMTDrawPart;
+             part.first_patch = patch;
+@@ -1528,6 +1566,7 @@ public:
+           }
+       );
+     });
++    });
+   }
+ 
+   void
+@@ -1539,7 +1578,6 @@ public:
+     auto PatchCountPerInstance = IndexCountPerInstance / NumControlPoint;
+     if (!PatchCountPerInstance || !InstanceCount)
+       return;
+-    auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
+     auto max_object_threadgroups = max_object_threadgroups_;
+     auto &vs = state_.ShaderStages[PipelineStage::Vertex].Shader;
+     auto &hs = state_.ShaderStages[PipelineStage::Hull].Shader;
+@@ -1577,6 +1615,8 @@ public:
+       }
+     }
+     auto IndexType = state_.InputAssembler.IndexBufferFormat == DXGI_FORMAT_R32_UINT ? WMTIndexTypeUInt32 : WMTIndexTypeUInt16;
++    SplitTessellationPasses<true>(PatchCountPerInstance, InstanceCount, [&](uint32_t first_part, uint32_t end_part) {
++    auto draw_arguments_offset = PreAllocateArgumentBuffer(sizeof(DXMT_DRAW_INDEXED_ARGUMENTS), 32);
+     EmitOP([=](ArgumentEncodingContext &enc) {
+       DXMT_DRAW_INDEXED_ARGUMENTS *draw_argument = enc.getMappedArgumentBuffer<DXMT_DRAW_INDEXED_ARGUMENTS>(draw_arguments_offset);
+       draw_argument->BaseVertex = BaseVertexLocation;
+@@ -1594,7 +1634,12 @@ public:
+       // At factor 5 each triangle emits at most four pieces. Keep headroom below 64 groups,
+       // where the RX 6800 XT starts dropping triangles. 52 groups cover a 256-group tile in five draws.
+       bool compact = terrain && PatchPerGroup == 8 && enc.usesLowTerrainFactor();
++      uint32_t part_index = 0;
+       auto emit = [&](uint32_t patch, uint32_t instance, uint32_t groups, uint32_t instances) {
++            if (uint32_t i = part_index++; i < first_part || i >= end_part)
++              return;
++            if (max_object_threadgroups != -1ull)
++              enc.currentRenderEncoder()->tessellation_draws++;
+             auto &part = enc.encodeRenderCommand<wmtcmd_render_dxmt_draw_part>();
+             part.type = WMTRenderCommandDXMTDrawPart;
+             part.first_patch = patch;
+@@ -1625,7 +1670,7 @@ public:
+         if (flat && original)
+           flat->GetPipeline(&plain);
+         bool plain_set = false;
+-        for (uint32_t i = 0; plain.PipelineState && i < InstanceCount; ++i) {
++        for (uint32_t i = 0; plain.PipelineState && first_part == 0 && i < InstanceCount; ++i) {
+           uint32_t count = 0;
+           while (i + count < InstanceCount && enc.terrainTileFlat(i + count))
+             ++count;
+@@ -1664,6 +1709,7 @@ public:
+             compact ? 52u : MaxTessellationGroups(max_object_threadgroups, enc.tess_max_pieces_per_patch * PatchPerGroup), emit);
+       }
+     });
++    });
+   }
+ 
+   void
+@@ -4442,6 +4488,7 @@ public:
+ #pragma region CommandEncoder Maintain State
+ 
+   bool promote_flush = false;
++  uint32_t tessellation_draws_in_pass_ = 0;
+ 
+   /**
+   Render pass can be invalidated by reasons:
+@@ -4488,6 +4535,7 @@ public:
+       break;
+     }
+ 
++    tessellation_draws_in_pass_ = 0;
+     cmdbuf_state = CommandBufferState::Idle;
+     if (promote_flush && !defer_commit) {
+       Commit();
+diff --git a/src/dxmt/dxmt_command_queue.cpp b/src/dxmt/dxmt_command_queue.cpp
+index 89ffc37..f3891ab 100644
+--- a/src/dxmt/dxmt_command_queue.cpp
++++ b/src/dxmt/dxmt_command_queue.cpp
+@@ -152,12 +152,16 @@ CommandQueue::CommitChunkInternal(CommandChunk &chunk, uint64_t seq) {
+   }
+   }
+ 
+-  auto cmdbuf = commandQueue.commandBuffer();
++  auto new_cmdbuf = [&]() {
++    WMT::Reference<WMT::CommandBuffer> cmdbuf = commandQueue.commandBuffer();
++    if (chunk.resource_initializer_event_id) {
++      cmdbuf.encodeWaitForEvent(initializer.event(), chunk.resource_initializer_event_id);
++    }
++    return cmdbuf;
++  };
++  auto cmdbuf = new_cmdbuf();
+   chunk.attached_cmdbuf = cmdbuf;
+-  if (chunk.resource_initializer_event_id) {
+-    cmdbuf.encodeWaitForEvent(initializer.event(), chunk.resource_initializer_event_id);
+-  }
+-  chunk.encode(chunk.attached_cmdbuf, this->argument_encoding_ctx);
++  chunk.encode(chunk.attached_cmdbuf, this->argument_encoding_ctx, new_cmdbuf);
+   cmdbuf.commit();
+ 
+   ready_for_commit.fetch_add(1, std::memory_order_release);
+@@ -194,6 +198,12 @@ CommandQueue::WaitForFinishThread() {
+     if (stopped.load())
+       break;
+     auto &chunk = chunks[internal_seq % kCommandChunkCount];
++    for (auto &cmdbuf : chunk.earlier_cmdbufs) {
++      if (cmdbuf.status() <= WMTCommandBufferStatusScheduled)
++        cmdbuf.waitUntilCompleted();
++      if (cmdbuf.status() == WMTCommandBufferStatusError)
++        ERR("Device error at frame ", chunk.frame_, ": ", cmdbuf.error().description().getUTF8String());
++    }
+     if (chunk.attached_cmdbuf.status() <= WMTCommandBufferStatusScheduled) {
+       chunk.attached_cmdbuf.waitUntilCompleted();
+     }
+diff --git a/src/dxmt/dxmt_command_queue.hpp b/src/dxmt/dxmt_command_queue.hpp
+index e109af7..14545ae 100644
+--- a/src/dxmt/dxmt_command_queue.hpp
++++ b/src/dxmt/dxmt_command_queue.hpp
+@@ -106,7 +106,10 @@ public:
+   }
+ 
+   void
+-  encode(WMT::CommandBuffer cmdbuf, ArgumentEncodingContext &enc) {
++  encode(
++      WMT::CommandBuffer cmdbuf, ArgumentEncodingContext &enc,
++      const std::function<WMT::Reference<WMT::CommandBuffer>()> &new_cmdbuf
++  ) {
+     enc.$$setEncodingContext(
+       chunk_id,
+       frame_
+@@ -116,7 +119,7 @@ public:
+     list_enc.execute(enc);
+     attached_cmdbuf = cmdbuf;
+     auto t1 = clock::now();
+-    readback = enc.flushCommands(cmdbuf, chunk_id, chunk_event_id);
++    readback = enc.flushCommands(cmdbuf, chunk_id, chunk_event_id, earlier_cmdbufs, new_cmdbuf);
+     auto t2 = clock::now();
+     statistics.encode_prepare_interval += (t1 - t0);
+     statistics.encode_flush_interval += (t2 - t1);
+@@ -132,6 +135,7 @@ public:
+ private:
+   CommandQueue *queue;
+   WMT::Reference<WMT::CommandBuffer> attached_cmdbuf;
++  std::vector<WMT::Reference<WMT::CommandBuffer>> earlier_cmdbufs;
+   
+   CommandList<ArgumentEncodingContext> list_enc;
+   AllocationRefTracking ref_tracker;
+@@ -148,6 +152,7 @@ public:
+     list_enc.reset();
+     ref_tracker.clear();
+     attached_cmdbuf = nullptr;
++    earlier_cmdbufs.clear();
+   }
+ };
+ 
+diff --git a/src/dxmt/dxmt_context.cpp b/src/dxmt/dxmt_context.cpp
+index 41b492e..819ef18 100644
+--- a/src/dxmt/dxmt_context.cpp
++++ b/src/dxmt/dxmt_context.cpp
+@@ -987,7 +987,11 @@ ArgumentEncodingContext::$$setEncodingContext(uint64_t seq_id, uint64_t frame_id
+ constexpr unsigned kEncoderOptimizerThreshold = 64;
+ 
+ QueryReadbacks
+-ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId, uint64_t event_seq_id) {
++ArgumentEncodingContext::flushCommands(
++    WMT::CommandBuffer cmdbuf, uint64_t seqId, uint64_t event_seq_id,
++    std::vector<WMT::Reference<WMT::CommandBuffer>> &earlier,
++    const std::function<WMT::Reference<WMT::CommandBuffer>()> &new_cmdbuf
++) {
+   assert(!encoder_current);
+ 
+   unsigned encoder_count = encoder_count_;
+@@ -1031,8 +1035,24 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
+ 
+   readbacks.timestamp = timestamp_state_.flush(cmdbuf);
+ 
++  // Tells whether an encoder has to start a new command buffer.
++  auto starts_cmdbuf = [draws = 0u](EncoderData *encoder) mutable {
++    auto count = encoder->type == EncoderType::Render ? static_cast<RenderEncoderData *>(encoder)->tessellation_draws : 0;
++    bool full = draws && count && draws + count > kMaxTessellationDraws;
++    draws = full ? count : draws + count;
++    return full;
++  };
++  auto last_cmdbuf = cmdbuf;
++  auto cmdbufs_left = std::count_if(encoders, encoders + encoder_count, [=](auto e) mutable { return starts_cmdbuf(e); });
++  auto next_cmdbuf = [&]() -> WMT::CommandBuffer { return cmdbufs_left-- ? earlier.emplace_back(new_cmdbuf()) : last_cmdbuf; };
++  cmdbuf = next_cmdbuf();
++
+   while (encoder_index) {
+     auto current = encoders[encoder_count - encoder_index];
++    if (starts_cmdbuf(current)) {
++      cmdbuf.commit();
++      cmdbuf = next_cmdbuf();
++    }
+     switch (current->type) {
+     case EncoderType::Render: {
+       auto data = static_cast<RenderEncoderData *>(current);
+@@ -1514,6 +1534,8 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+     auto r0 = reinterpret_cast<RenderEncoderData *>(former);
+ 
+     if (isEncoderSignatureMatched(r0, r1) &&
++        (!r0->tessellation_draws || !r1->tessellation_draws ||
++         r0->tessellation_draws + r1->tessellation_draws <= kMaxTessellationDraws) &&
+         // can't merge if latter's vertex wait for former's fragment
+         !r1->fence_wait_vertex.intersectedWith(r0->fence_update)) {
+       for (unsigned i = 0; i < r0->render_target_count; i++) {
+@@ -1537,6 +1559,7 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
+         r0->cmd_tail = (wmtcmd_base *)&r0->cmd_head;
+       }
+       r1->use_tessellation = r0->use_tessellation || r1->use_tessellation;
++      r1->tessellation_draws += r0->tessellation_draws;
+       r1->use_geometry = r0->use_geometry || r1->use_geometry;
+       r1->use_emulated_so = r0->use_emulated_so || r1->use_emulated_so;
+       std::move(
+diff --git a/src/dxmt/dxmt_context.hpp b/src/dxmt/dxmt_context.hpp
+index 11882c7..4fd23d3 100644
+--- a/src/dxmt/dxmt_context.hpp
++++ b/src/dxmt/dxmt_context.hpp
+@@ -202,6 +202,11 @@ constexpr bool runs_pipeline =
+     std::is_same_v<cmd, wmtcmd_render_dxmt_tessellation_mesh_draw_indexed_indirect> ||
+     std::is_same_v<cmd, wmtcmd_compute_dispatch> || std::is_same_v<cmd, wmtcmd_compute_dispatch_indirect>;
+ 
++// AMD GPUs can hang when one command buffer has hundreds of tessellated draws. Passes with more are split
++// in the D3D11 context, not merged again, and flushCommands() gives each command buffer at most this many.
++// Measured on an RX 6800 XT: about 300 can hang, 128 did not. Splitting only the passes is not enough.
++constexpr uint32_t kMaxTessellationDraws = 64;
++
+ struct RenderEncoderData : EncoderData {
+   std::array<RenderEncoderColorAttachmentData, 8> colors;
+   RenderEncoderDepthAttachmentData depth;
+@@ -223,6 +228,7 @@ struct RenderEncoderData : EncoderData {
+   uint8_t dsv_planar_flags;
+   uint8_t dsv_readonly_flags;
+   uint8_t render_target_count;
++  uint32_t tessellation_draws = 0; // only counted on AMD GPUs
+   bool use_visibility_result = 0;
+   bool use_tessellation = 0;
+   bool use_geometry = 0;
+@@ -866,7 +872,12 @@ public:
+   
+   AllocatedTempBufferSlice allocateTempBuffer1(size_t size, size_t alignment);
+ 
+-  QueryReadbacks flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId, uint64_t event_seq_id);
++  // Work that needs more than one command buffer goes into `earlier` first, and ends in `cmdbuf`.
++  QueryReadbacks flushCommands(
++      WMT::CommandBuffer cmdbuf, uint64_t seqId, uint64_t event_seq_id,
++      std::vector<WMT::Reference<WMT::CommandBuffer>> &earlier,
++      const std::function<WMT::Reference<WMT::CommandBuffer>()> &new_cmdbuf
++  );
+ 
+   uint64_t currentSeqId() {return seq_id_;}
+ 

@@ -30,8 +30,8 @@ static const char src[] =
 "[domain(DOM)] O ds(C c, LOC b:SV_DomainLocation, const OutputPatch<V,CP> p){O o; o.p=float4(MIX(p),0,1); o.i=p[0].i; for(uint j=0;j<NA;j++) o.a[j]=MIX(a[j]); return o;}"
 "[maxvertexcount(3)] void gs(triangle V v[3], inout TriangleStream<O> s){for(uint i=0;i<3;i++){O o; o.p=float4(v[i].p*ONE,0,1); o.i=v[i].i; for(uint j=0;j<NA;j++) o.a[j]=v[i].a[j]; s.Append(o);}}"
 "float4 ps(O o):SV_Target{float2 q=float2(o.p.x/512-1,1-o.p.y/HALFH); float w=0; for(uint j=0;j<NA;j++) w=max(w,any(abs(o.a[j]-at(q,j))>1)); return float4(o.i,1,w,1);}";
-static int hide, loaded, geometry;
-static ID3D11Device *d; static ID3D11DeviceContext *c;
+static int hide, loaded, geometry, separate, deferred;
+static ID3D11Device *d; static ID3D11DeviceContext *c, *immediate;
 static const char *part = "\"integer\"", *fact = "2", *maxf = "2", *na = "1"; static char halfh[16]; static int quad;
 static ID3DBlob *sh(const char *fn, const char *t, const char *cols, const char *rows, const char *id) {
     D3D_SHADER_MACRO m[] = {{"COLS", cols}, {"ROWS", rows}, {"USEID", id}, {"PART", part}, {"FACT", fact}, {"MAXF", maxf}, {"NA", na}, {"LOADED", loaded ? "1" : "0"}, {"HALFH", halfh}, {"CP", quad ? "4" : "3"}, {"HIDDEN(p)", STR(HIDDEN(p))}, {"VQ", quad ? "4" : "6"}, {"DOM", quad ? "\"quad\"" : "\"tri\""}, {0}}; ID3DBlob *b = NULL, *e = NULL;
@@ -51,6 +51,7 @@ static int run(const char *name, int cols, int rows, int id, int indexed) {
     D3D11_TEXTURE2D_DESC td = {W, h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET}; ID3D11Device_CreateTexture2D(d, &td, NULL, &rt); ID3D11Device_CreateRenderTargetView(d, (ID3D11Resource *)rt, NULL, &rv);
     td.Usage = D3D11_USAGE_STAGING; td.BindFlags = 0; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ; ID3D11Device_CreateTexture2D(d, &td, NULL, &st);
     D3D11_RASTERIZER_DESC rd = {D3D11_FILL_SOLID, D3D11_CULL_NONE, .DepthClipEnable = TRUE}; ID3D11Device_CreateRasterizerState(d, &rd, &rst);
+    immediate = c; if (deferred) ID3D11Device_CreateDeferredContext(d, 0, &c);
     float black[4] = {0}; D3D11_VIEWPORT vp = {0, 0, W, h, 0, 1}; ID3D11DeviceContext_ClearRenderTargetView(c, rv, black); ID3D11DeviceContext_OMSetRenderTargets(c, 1, &rv, NULL); ID3D11DeviceContext_RSSetViewports(c, 1, &vp); ID3D11DeviceContext_RSSetState(c, rst);
     ID3D11DeviceContext_IASetInputLayout(c, il); ID3D11DeviceContext_IASetVertexBuffers(c, 0, 1, &vb, &stride, &zero); ID3D11DeviceContext_IASetIndexBuffer(c, ib, DXGI_FORMAT_R32_UINT, 0); ID3D11DeviceContext_IASetPrimitiveTopology(c, quad ? D3D11_PRIMITIVE_TOPOLOGY_4_CONTROL_POINT_PATCHLIST : D3D11_PRIMITIVE_TOPOLOGY_3_CONTROL_POINT_PATCHLIST);
     ID3D11DeviceContext_VSSetShader(c, vs, NULL, 0); ID3D11DeviceContext_HSSetShader(c, hs, NULL, 0); ID3D11DeviceContext_DSSetShader(c, ds, NULL, 0); ID3D11DeviceContext_PSSetShader(c, ps, NULL, 0);
@@ -65,7 +66,9 @@ static int run(const char *name, int cols, int rows, int id, int indexed) {
         ID3D11DeviceContext_VSSetConstantBuffers(c, 0, 1, &cb); ID3D11DeviceContext_HSSetConstantBuffers(c, 0, 1, &cb); ID3D11DeviceContext_GSSetConstantBuffers(c, 0, 1, &cb);
         ID3D11DeviceContext_VSSetShaderResources(c, 0, 1, &sv); ID3D11DeviceContext_HSSetShaderResources(c, 0, 1, &sv); ID3D11DeviceContext_GSSetShaderResources(c, 0, 1, &sv);
     }
-    if (indexed) ID3D11DeviceContext_DrawIndexedInstanced(c, n, rows, 0, 0, 0); else ID3D11DeviceContext_DrawInstanced(c, n, rows, 0, 0);
+    if (separate) for (int i = 0; i < rows; i++) ID3D11DeviceContext_DrawIndexedInstanced(c, n, 1, 0, 0, i);
+    else if (indexed) ID3D11DeviceContext_DrawIndexedInstanced(c, n, rows, 0, 0, 0); else ID3D11DeviceContext_DrawInstanced(c, n, rows, 0, 0);
+    if (deferred) { ID3D11CommandList *l; ID3D11DeviceContext_FinishCommandList(c, FALSE, &l); ID3D11DeviceContext_Release(c); c = immediate; ID3D11DeviceContext_ExecuteCommandList(c, l, FALSE); ID3D11CommandList_Release(l); }
     ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)st, (ID3D11Resource *)rt); D3D11_MAPPED_SUBRESOURCE ms; if (FAILED(ID3D11DeviceContext_Map(c, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &ms))) return 1;
     int missing = 0, wrong = 0, mixed = 0; for (int y = 0; y < h; y++) for (int x = 0; x < W; x++) { BYTE *p = (BYTE *)ms.pData + y * ms.RowPitch + x * 4; if (hide && quad && !p[1] != HIDDEN((unsigned)(x * cols / W))) wrong++; if (!p[1]) missing++; else { if (p[0] != y / ROW + 1) wrong++; if (p[2]) mixed++; } }
     ID3D11DeviceContext_Unmap(c, (ID3D11Resource *)st, 0);
@@ -102,6 +105,9 @@ int main(int argc, char **argv) {
     for (hide = 1, quad = 0; quad < 2; quad++) for (int i = 0; i < 2; i++) for (int j = 0; j < 4; j++) for (int cols = 32; cols <= 1024; cols *= 32) {
         char q[32], t[64]; sprintf(q, "\"%s\"", parts[i]); sprintf(t, "%s %s, some hidden %d, %d", quad ? "quad" : "tri", parts[i], j, cols); part = q; fact = some[j]; maxf = "33"; na = "8"; bad |= run(t, cols, 28, 0, 1);
     }
+    // Many smaller draws in a row, also from a command list: AMD hangs when one command buffer has too many of them.
+    for (int i = 0; i < 20; i++) { deferred = i & 1; separate = 1; part = "\"integer\""; fact = some[3]; quad = 0; bad |= run(deferred ? "separate draws, deferred" : "separate draws", 1024, 28, 0, 1); }
+    separate = deferred = 0;
     // Neighbours of different detail: AMD mixes up their corners when one draw is too large.
     static const char *mix[] = {"(pid%2)?3:5", "(pid%2)?1:5", "1+pid%5", "(pid/8%2)?1:5", "33", "(pid%2)?3:33"}; static const int shape[][2] = {{32, 28}, {32, 56}, {64, 28}, {200, 100}, {1024, 28}};
     for (hide = 0, quad = 0; quad < 2; quad++) for (int i = 0; i < 6; i++) for (int j = 0; j < 5; j++) {
