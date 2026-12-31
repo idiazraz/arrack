@@ -16,9 +16,9 @@
 
 I just wanted to click **Play** without rebooting. Arrack brings **Install** and **Play** to Windows games in the regular Mac Steam client using Wine and DXMT. Free and open source. No CrossOver required.
 
-**Tested on one x86 Mac.** Ori and the Will of the Wisps averaged **63 fps** during 30 seconds of opening gameplay in DirectX 11. World of Tanks is playable with menu glitches and occasional freezes. The Shadow of the Tomb Raider demo finished its benchmark at **about 60 fps** at 1920×1080 windowed on a Radeon RX 6800 XT. That took a [separate experimental DirectX 12 build](docs/dx12.md).
+**Tested on one x86 Mac.** Ori and the Will of the Wisps averaged **63 fps** during 30 seconds of opening gameplay in DirectX 11. World of Tanks is playable, with uneven frame rates and occasional freezes. The Shadow of the Tomb Raider demo finished its benchmark at **about 60 fps** at 1920×1080 windowed on a Radeon RX 6800 XT. That took a [separate experimental DirectX 12 build](docs/dx12.md).
 
-[Screenshots](#screenshots) · [Check compatibility](docs/compatibility.md) · [Build from source](docs/install.md) · [Report a game result](https://github.com/idiazraz/arrack/issues/new?template=game-report.md)
+[What works](#what-works) · [Screenshots](#screenshots) · [Check compatibility](docs/compatibility.md) · [Build from source](docs/install.md) · [Report a game result](https://github.com/idiazraz/arrack/issues/new?template=game-report.md)
 
 <p align="center">
   <img src="docs/assets/how-it-works.svg" alt="Steam, then Arrack, then Wine, then DXMT, then your graphics card" width="100%">
@@ -49,12 +49,17 @@ I just wanted to click **Play** without rebooting. Arrack brings **Install** and
 |---|---|
 | 🟢 **Install and Play buttons** | for Windows games in Mac Steam |
 | 🟢 **Steam features in games** | 64-bit and 32-bit |
-| 🟡 **DirectX 11** | World of Tanks is playable, with menu glitches and rare freezes |
+| 🟢 **Settings for each game** | [in the Arrack app](docs/launcher.md): frame limit, processor cores, screen size and launch options |
+| 🟡 **DirectX 11** | several games play well; World of Tanks is playable, with uneven frame rates and occasional freezes |
 | 🟠 **DirectX 12** | [experimental](docs/dx12.md): the Shadow of the Tomb Raider demo runs at about 60 fps on an RX 6800 XT, no other games tried yet |
+| 🧪 **AccelVK (Vulkan)** | [a lab test, not included yet](docs/accelvk.md): five World of Tanks replays averaged 228 to 299 fps at 2560×1440 on an RX 6800 XT |
 | 🔴 **Kernel anti-cheat** | not working, and Arrack will never try to get around it |
 | ⚪ **Apple Silicon** | not supported, use [NotProton](https://github.com/NotProtonNot/NotProton) |
 
-Tested on one machine so far: an x86 system with an AMD Radeon RX 6000-series card, on macOS 26.
+Tested on one machine so far: an x86 system with an AMD Radeon RX 6800 XT, on macOS 26. [All 20 games and their results](docs/compatibility.md).
+
+**Slow on a Mac with many cores?** Some games start a worker for every core they see and get in their own way. Open the game's
+**Settings** in Arrack and try 4 to 8 under **Processor cores the game sees**.
 
 ## Screenshots
 
@@ -104,6 +109,7 @@ it's called arrack because arrack is a southeast asian spirit and this runs on w
 - **[NotProton](https://github.com/NotProtonNot/NotProton)**, for the idea behind the add-on and the Mac version of the Steam bridge
 - **[Valve's Proton](https://github.com/ValveSoftware/Proton)**, for the Steam bridge itself, `lsteamclient`
 - **[Blacksmith](https://github.com/frumplethrall/Blacksmith.vineyard)**, for fast sync (LGPL-2.1)
+- **[AccelVK](https://github.com/Tesget512/AccelVK)** and **[DXVK](https://github.com/doitsujin/dxvk)**, for the [Vulkan lab test](docs/accelvk.md)
 - **[llvm-mingw](https://github.com/mstorsjo/llvm-mingw)**, the Windows compiler
 - **[Madeira](https://github.com/willfaust/Madeira)**, for the inspiration, and for pointing us to two DXMT bugs
 - **[MAC-TONIUM](https://github.com/N1rt0nG1thub/MAC-TONIUM)** by N1rt0nG1thub (MIT), for the [launcher ideas](docs/launcher.md) we plan to use: the game

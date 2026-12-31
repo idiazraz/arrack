@@ -39,7 +39,15 @@ If an experimental engine picked this way drew nothing, or a Wine program reset 
 picked for that game again. Delete `arrack-graphics.json` in the game's folder to try again. This can't tell which Wine
 program caused a reset, and closing a game before its first picture also counts.
 
-There is a place in `bin/arrack-select` for [AccelVK](https://github.com/Tesget512/AccelVK). It is switched off and Arrack doesn't include it.
+There is a place in `bin/arrack-select` for [AccelVK](https://github.com/Tesget512/AccelVK). It is switched off and Arrack doesn't include it. See [the lab results](accelvk.md).
+
+## World of Tanks
+
+The game starts a busy worker for each processor core it sees, and the extra ones slow down its main thread. Try
+`ARRACK_CPUS=4`. In the [AccelVK lab](accelvk.md) that was much faster than the normal limit of 12. It hasn't been measured on
+DXMT, the engine Arrack normally uses, so it isn't a built-in setting.
+
+For 2560x1440 on a scaled desktop, add `ARRACK_SCREEN=2560x1440` and choose borderless in the game.
 
 ## Portal 2
 

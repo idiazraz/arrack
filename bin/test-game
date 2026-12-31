@@ -356,7 +356,7 @@ def render_markdown(db):
         "",
         f"Tested on one x86 Mac: **{hw.get('cpu', 'unknown')}**, **{hw.get('gpu', 'unknown')}**, macOS **{hw.get('macos', 'unknown')}**.",
         "",
-        f"**Phase 2** · {len(tested)}/20 Windows games tested · {gameplay}/10 with verified gameplay",
+        f"**{len(tested)} Windows games tested** · {gameplay} with verified gameplay",
         "",
         "`Rendered (startup)` and `Launched` entries come from unattended startup checks (~40 s), not full gameplay.",
         "`Playable` requires in-game input or a tutorial check. Menus, garages and benchmarks count only toward games tested.",

@@ -70,7 +70,7 @@ with patch.object(mod, "DIAG", tmp):
 rows = [{"name": "Example", "status": status, "verification": check} for status, check in [
     ("menu", "menu"), ("blocked", "startup"), ("native_mac", "inspect"),
     ("playable_with_issues", "gameplay"), ("experimental", "benchmark")]]
-assert "4/20 Windows games tested · 1/10 with verified gameplay" in mod.render_markdown({"games": rows})
+assert "**4 Windows games tested** · 1 with verified gameplay" in mod.render_markdown({"games": rows})
 
 fps = mod.parse_fps_log("100 60.0 18.5 0\n101 120.0 10.2 1\n")
 assert fps == {"samples": 2, "avg_fps": 90.0, "min_fps": 60.0, "max_fps": 120.0, "worst_frame_ms": 18.5, "sound_gaps": 1}, fps

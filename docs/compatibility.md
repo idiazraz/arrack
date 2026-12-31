@@ -2,7 +2,7 @@
 
 Tested on one x86 Mac: **AMD Ryzen 9 5950X 16-Core Processor**, **AMD Radeon RX 6800 XT (16 GB)**, macOS **26.7.5**.
 
-**Phase 2** · 20/20 Windows games tested · 10/10 with verified gameplay
+**20 Windows games tested** · 11 with verified gameplay
 
 `Rendered (startup)` and `Launched` entries come from unattended startup checks (~40 s), not full gameplay.
 `Playable` requires in-game input or a tutorial check. Menus, garages and benchmarks count only toward games tested.
@@ -28,4 +28,4 @@ Tested on one x86 Mac: **AMD Ryzen 9 5950X 16-Core Processor**, **AMD Radeon RX 
 | Surgeon Simulator | `233720` | Menu only | menu | DX9 (WineD3D) / `patched` | n/a | 0 | none/n/a | 0 | Windows fallback (Unity 4.7, Direct3D 9.0c) rendered the 3D title clipboard and interactive reception desk cleanly, synced Steam achievements, responded to pause/resume clicks, and exited cleanly via WM_CLOSE. Surgery operation untested. 0 GPU resets. |
 | The Witcher 3: Wild Hunt Remastered | `292030` | Blocked | startup | DX12 / `dx12` | n/a | n/a | 8 retained | 0 | On the experimental DX12 engine witcher3.exe opens its window, then crashes reading address 0x60 right after asking for DX12 features DXMT doesn't offer. No game frame was drawn. The patched engine has no DX12. Story saves unchanged. |
 | TOXIKK | `324810` | Launched (no FPS log) | startup | DX11 (DXMT) / `patched` | n/a | 0 | none/n/a | 0 | Launched through Steam launch option dialog and ToxikkLauncher.exe, initialized DX11 (DXMT) feature level 11.0, and paused at UnSetup.exe /EULA (left unanswered for user review). 0 GPU resets. Rendering and gameplay untested. |
-| World of Tanks | `1407200` | Menu only | menu | DX11 (DXMT) / `run` | n/a | n/a | none/n/a | 5 | Garage verified in DX11; menu glitches and 5 process-matched historical GPU resets (1 time-only). Not re-tested on patched. |
+| World of Tanks | `1407200` | Playable (issues) | gameplay | DX11 (DXMT) / `patched` | 58.9 (7279) | 0 | none/n/a | 6 | Live battles played through Steam at 2560x1440 borderless on a local build of the patched engine. The 10-minute session on 2026-12-31 averaged 58.9 FPS (median 47), menus and loading included, with no GPU reset. The log ended with a Metal error as the game closed, not yet explained. 6 process-matched GPU resets since 2026-12-27, the last on 2026-12-30, and 5 more matched by time only. |
