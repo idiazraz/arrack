@@ -1,4 +1,4 @@
-# The Arrack app (`v0.4.1-alpha`)
+# The Arrack app (`v0.4.2-alpha`)
 
 `bin/install-app` builds and installs the native macOS SwiftUI launcher at `~/Applications/Arrack.app` and registers it for `steam://`, `steamlink://` and Nexus Mods (`nxm://`) links.
 

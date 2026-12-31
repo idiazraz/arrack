@@ -59,8 +59,8 @@ set_ CFBundleDisplayName string "Arrack"
 set_ CFBundleExecutable string opener
 set_ CFBundlePackageType string APPL
 set_ CFBundleIconFile string "$icon_file"
-set_ CFBundleShortVersionString string 0.4.1-alpha
-set_ CFBundleVersion string 5
+set_ CFBundleShortVersionString string 0.4.2-alpha
+set_ CFBundleVersion string 6
 set_ LSUIElement bool false
 set_ NSHighResolutionCapable bool true
 set_ ArrackRoot string "$root"
