@@ -29,6 +29,7 @@ test: all
 	bash -n bin/arrack-run
 	build/audio-policy
 	tests/run.sh
+	tests/mods.sh
 	tests/select.sh
 	tests/freeze.sh
 	tests/compat.sh

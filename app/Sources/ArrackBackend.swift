@@ -61,12 +61,12 @@ enum ShellRunner {
         }
     }
 
-    static func runSync(_ executable: String, args: [String] = []) -> ShellResult {
+    static func runSync(_ executable: String, args: [String] = [], keepOutput: Bool = false) -> ShellResult {
         let proc = Process()
         let pipe = Pipe()
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = args
-        proc.standardOutput = FileHandle.nullDevice
+        proc.standardOutput = keepOutput ? pipe : FileHandle.nullDevice
         proc.standardError = pipe
         do {
             try proc.run()

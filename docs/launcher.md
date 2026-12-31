@@ -15,6 +15,10 @@ Choose **Play** on a game card, or open the artwork or title for details. The ga
 - **Game activity** shows **Running** for as long as Wine is open in the game’s Windows folder, including loading screens. Cards keep the compatibility result after a game closes. If the last run crashed or ended with an error, the game page says so and offers a report. Exit code 1 alone isn’t treated as an error because many games return it after a normal session.
 - **Standalone** lets you add a Windows `.exe` with the plus button. Arrack uses `bin/arrack-run --standalone` and a separate Windows folder under `~/Library/Application Support/Arrack/compatdata/`. Removing an entry keeps its files and saves.
 
+## Mods
+
+Drop a mod, mod manager or installer on a game's page, or use **Mods → Add mod…**. The panel also opens installed managers and removes mods. Download links from Nexus Mods go to the game's Vortex. See [mods](mods.md).
+
 ## Settings and frame rate
 
 **Settings** includes a frame limit (blank for no limit, otherwise at least 10 FPS), how many processor cores the game sees, the screen size it sees, launch options, Apple’s graphics overlay and microphone access. **Advanced** contains engine, syncing, Alt+Tab, graphics logging and profile options. Changes take effect on the next launch. **Apply profile now** writes the built-in settings immediately.

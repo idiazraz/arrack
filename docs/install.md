@@ -30,7 +30,7 @@ Run these in the project folder, in this order:
 | 4 | `bin/setup-bridge-deps` | downloads the Steam bridge's source |
 | 5 | `bin/build-bridge` | builds the bridge |
 | 6 | `bin/build-engine` | runs again, to put the bridge in |
-| 7 | `bin/install-app` | puts Arrack in `~/Applications` and lets it open `steam://` links |
+| 7 | `bin/install-app` | puts Arrack in `~/Applications` and lets it open `steam://` and Nexus Mods links |
 
 This gives you the original Wine and DXMT. Run `bin/build-patched` to build `engine/patched`, which Arrack uses automatically once present (leaving `engine/run` untouched). See [the patches](patches.md) for tests and limitations.
 

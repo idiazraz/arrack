@@ -126,10 +126,13 @@ struct GameDetail: View {
     let settings: () -> Void
     let report: () -> Void
     @State private var confirmRemoval = false
+    @State private var dropped: [URL] = []
+    @State private var dropping = false
     @State private var confirmLaunch = false
 
     var body: some View {
         GameSession(store: store, game: game) { activity, fps in
+            ScrollViewReader { page in
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     GameArtwork(game: game, hero: true)
@@ -204,6 +207,7 @@ struct GameDetail: View {
                         Spacer()
                         Button("Settings…", systemImage: "slider.horizontal.3", action: settings)
                     }.panel()
+                    ModsPanel(store: store, game: game, running: activity == .running || activity == .launching, dropped: $dropped).id("mods")
                     if !game.notes.isEmpty && !game.isStandalone {
                         DisclosureGroup("Technical test notes") {
                             Text(game.graphicsAPI + "\n" + game.notes).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
@@ -220,6 +224,19 @@ struct GameDetail: View {
                         if activity.advice == nil { Button("Create report", action: report) }
                     }.foregroundStyle(ArrackTheme.textSecondary)
                 }.padding(24)
+            }
+            .onChange(of: dropped) { if !dropped.isEmpty { withAnimation { page.scrollTo("mods", anchor: .center) } } }
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            dropped = urls.filter(\.isFileURL)
+            return !dropped.isEmpty
+        } isTargeted: { dropping = $0 }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 12).strokeBorder(ArrackTheme.amberBright, lineWidth: 3).padding(6)
+                    .overlay { Label("Add to \(game.name)", systemImage: "puzzlepiece.extension").font(.title2.bold()).padding(18).background(.regularMaterial, in: Capsule()) }
+                    .allowsHitTesting(false)
             }
         }
         .alert("Try launching an unsupported game?", isPresented: $confirmLaunch) {

@@ -20,13 +20,19 @@ final class ArrackAppDelegate: NSObject, NSApplicationDelegate {
         if urlStr.hasPrefix("steam://") || urlStr.hasPrefix("steamlink://") {
             pendingURL = urlStr
             forwardSteamURL(urlStr)
+        } else if urlStr.lowercased().hasPrefix("nxm://") {
+            NexusLink.open(urlStr, arrackRoot: root)
+            if NSApp.windows.filter(\.isVisible).isEmpty { NSApp.terminate(nil) }
         }
+    }
+
+    private var root: String {
+        (Bundle.main.object(forInfoDictionaryKey: "ArrackRoot") as? String)
+            ?? (NSHomeDirectory() as NSString).appendingPathComponent("Arrack")
     }
 
     private func forwardSteamURL(_ link: String) {
         handledAsURLOpener = true
-        let root = (Bundle.main.object(forInfoDictionaryKey: "ArrackRoot") as? String)
-            ?? (NSHomeDirectory() as NSString).appendingPathComponent("Arrack")
         let script = "\(root)/bin/arrack-steam"
         var res = ShellRunner.runSync(script, args: ["--open", link])
         if res.status == 3 {

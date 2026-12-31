@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs "Arrack" in ~/Applications and makes it open steam:// links and game shortcuts.
+# Installs "Arrack" in ~/Applications and makes it open steam:// links, game shortcuts and Nexus Mods links.
 #   install-app [--remove]
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd); app="$HOME/Applications/Arrack.app"; exe="$app/Contents/MacOS/opener"
@@ -67,6 +67,6 @@ set_ ArrackRoot string "$root"
 # macOS may count Steam and its games as part of this app when they ask for these.
 set_ NSMicrophoneUsageDescription string "Voice chat in Steam and games."
 set_ NSCameraUsageDescription string "Camera use in Steam and games."
-set_ CFBundleURLTypes json '[{"CFBundleURLName":"Steam link","CFBundleURLSchemes":["steam","steamlink"]}]'
+set_ CFBundleURLTypes json '[{"CFBundleURLName":"Steam link","CFBundleURLSchemes":["steam","steamlink"]},{"CFBundleURLName":"Nexus Mods link","CFBundleURLSchemes":["nxm"]}]'
 codesign -s - -f "$app" 2>/dev/null; codesign -v "$app"
 "$ls" -f "$app"; "$exe" --make-default; echo "installed $app"

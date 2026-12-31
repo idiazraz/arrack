@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""Mods for any game.
+  arrack-mod --compat DIR --game DIR add FILE   run a mod manager or installer (.exe, .msi), or put a mod into the game:
+                                                an archive (.zip, .7z, .rar), a folder or a single file
+  arrack-mod --compat DIR --game DIR list       installed mod programs and mods, one "tool<TAB>name" or "mod<TAB>name" per line
+  arrack-mod --compat DIR --game DIR open NAME  open an installed mod program
+  arrack-mod --compat DIR --game DIR remove NAME
+  arrack-mod [--compat DIR] link nxm://...      hand a Nexus download link to the mod manager that takes them.
+                                                Ends with 4 and "choose<TAB>DIR<TAB>game" lines if there are several
+--program-dir says where the game's .exe is, for single files that belong next to it.
+DIR for --compat is the game's folder in steamapps/compatdata."""
+import argparse, hashlib, json, os, re, shutil, socket, stat, subprocess, sys, tempfile, time, zipfile
+from pathlib import Path, PurePosixPath
+
+REPO = Path(__file__).resolve().parent.parent
+MAX_UNPACKED = 20 << 30
+
+
+def fail(message):
+    sys.exit('arrack: ' + message)
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def windows_path(path):
+    return 'Z:' + str(path).replace('/', '\\')
+
+
+def in_use(prefix):
+    """Whether Wine is open in this Windows folder: its server listens on a socket named after the folder."""
+    try:
+        s = prefix.stat()
+        with socket.socket(socket.AF_UNIX) as c:
+            old = os.getcwd()
+            try:
+                os.chdir(f'/tmp/.wine-{os.getuid()}/server-{s.st_dev:x}-{s.st_ino:x}')  # socket paths are short
+                c.connect('socket')
+            finally:
+                os.chdir(old)
+        return True
+    except OSError:
+        return False
+
+
+# Mod managers and installers
+
+def engine():
+    if os.environ.get('ARRACK_ENGINE'):
+        return Path(os.environ['ARRACK_ENGINE'])
+    for name in ('patched', 'run'):
+        if (REPO / 'engine' / name / 'bin/wine').exists():
+            return REPO / 'engine' / name
+    fail('the engine is not installed, run bin/build-engine')
+
+
+def run(compat, exe, *args, read=False):
+    env = dict(os.environ, ARRACK_ENGINE=str(engine()), ARRACK_PREFIX=str(compat / 'pfx'), ARRACK_SETUP='1')
+    try:  # everything in one Windows folder has to agree on this one
+        m = re.findall(r'^WINEMSYNC=([01])\s*$', (compat / 'settings').read_text(errors='replace'), re.M)
+        if m:
+            env['WINEMSYNC'] = m[-1]
+    except OSError:
+        pass
+    command = [str(REPO / 'bin/arrack-run'), '--standalone', str(exe), *args]
+    if read:
+        return subprocess.run(command, env=env, capture_output=True, text=True, errors='replace').stdout
+    return subprocess.call(command, env=env)
+
+
+def libraries(game):
+    """The Steam libraries on this Mac, the game's own first."""
+    found = [p.parent for p in game.parents if p.name == 'steamapps'][:1]
+    steam = Path(os.environ.get('ARRACK_STEAM_ROOT') or Path.home() / 'Library/Application Support/Steam')
+    try:
+        text = (steam / 'steamapps/libraryfolders.vdf').read_text(errors='replace')
+        found += [Path(p.replace('\\\\', '\\')) for p in re.findall(r'"path"\s+"([^"]+)"', text)]
+    except OSError:
+        pass
+    return [p for p in dict.fromkeys(found) if (p / 'steamapps').is_dir()]
+
+
+def show_steam(compat, game):
+    """Mod managers find games through Steam's registry key and list of libraries, so provide both."""
+    libs = libraries(game)
+    if not libs:
+        return
+    tools = engine() / 'lib/wine/x86_64-windows'
+    marker = compat / 'mods/steam-shown'
+    if not marker.exists():
+        for key, name, value in ((r'HKCU\Software\Valve\Steam', 'SteamPath', 'c:/program files (x86)/steam'),
+                                 (r'HKLM\Software\Wow6432Node\Valve\Steam', 'InstallPath', r'C:\Program Files (x86)\Steam')):
+            if run(compat, tools / 'reg.exe', 'add', key, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'):
+                print("arrack: couldn't show Steam's games to mod managers", file=sys.stderr)
+                return
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+    lines = ['"libraryfolders"', '{']
+    for i, lib in enumerate(libs):
+        ids = sorted(p.stem.split('_')[1] for p in (lib / 'steamapps').glob('appmanifest_*.acf'))
+        lines += [f'\t"{i}"', '\t{', '\t\t"path"\t\t"%s"' % windows_path(lib).replace('\\', '\\\\'), '\t\t"apps"', '\t\t{',
+                  *(f'\t\t\t"{a}"\t\t"0"' for a in ids), '\t\t}', '\t}']
+    for name in ('steamapps', 'config'):  # Steam keeps it in both
+        folder = compat / 'pfx/drive_c/Program Files (x86)/Steam' / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'libraryfolders.vdf').write_text('\n'.join(lines + ['}', '']))
+
+
+def programs(compat):
+    """Start menu shortcuts that installers made, by name."""
+    c, found = compat / 'pfx/drive_c', {}
+    for menu in [c / 'ProgramData/Microsoft/Windows/Start Menu',
+                 *c.glob('users/*/AppData/Roaming/Microsoft/Windows/Start Menu')]:
+        for link in sorted(menu.rglob('*.lnk')):
+            if not re.search(r'uninstall|unins\d|readme|website|licen[sc]e|help|manual', link.stem, re.I):
+                found.setdefault(link.stem, link)
+    return found
+
+
+def start(compat, game, exe, *args):
+    if in_use(compat / 'pfx'):
+        fail('close the game and its mod programs first')
+    show_steam(compat, game)
+    return run(compat, exe, *args)
+
+
+def mac_path(compat, path):
+    """Where a Windows path is on the Mac, or None."""
+    if not re.match(r'[a-z]:\\', path, re.I):
+        return None
+    rest = path[3:].replace('\\', '/')
+    p = {'c': compat / 'pfx/drive_c', 'z': Path('/')}.get(path[0].lower())
+    return p / rest if p and '..' not in PurePosixPath(rest).parts and (p / rest).is_file() else None
+
+
+def target(compat, link):
+    """The program a Windows shortcut opens."""
+    data = link.read_bytes()
+    for text in (data.decode('latin-1'), data.decode('utf-16le', 'replace'), data[1:].decode('utf-16le', 'replace')):
+        for m in re.findall(r'[A-Za-z]:\\[^\0"<>|?*]+?\.exe', text, re.I):
+            p = mac_path(compat, m)
+            if p:
+                return p
+
+
+def flags(exe):
+    """Chromium programs such as Vortex draw from a second process, which the engine shows as a blank window."""
+    return ['--in-process-gpu'] if exe and (exe.parent / 'chrome_100_percent.pak').exists() else []
+
+
+def open_program(compat, game, name):
+    link = programs(compat).get(name)
+    if not link:
+        fail(f'no mod program called {name}')
+    exe = target(compat, link)
+    if flags(exe):
+        return start(compat, game, exe, *flags(exe))
+    return start(compat, game, engine() / 'lib/wine/x86_64-windows/start.exe', '/wait', '/unix', str(link))
+
+
+# Nexus links
+
+def link_command(compat):
+    """The program that asked Windows for nxm:// links in this game's Windows folder, with its arguments."""
+    def parse(text):
+        words = [a or b for a, b in re.findall(r'"([^"]*)"|(\S+)', text)]
+        exe = mac_path(compat, words[0]) if words else None
+        return exe and (exe, words[1:])
+
+    for reg in ('user.reg', 'system.reg'):
+        try:
+            text = (compat / 'pfx' / reg).read_text(errors='replace')
+        except OSError:
+            continue
+        m = re.search(r'^\[Software\\\\Classes\\\\nxm\\\\shell\\\\open\\\\command\][^\n]*\n(?:#[^\n]*\n)*@="((?:[^"\\]|\\.)*)"',
+                      text, re.M | re.I)
+        if m:
+            found = parse(re.sub(r'\\(.)', r'\1', m[1]))
+            if found:
+                return found
+    if in_use(compat / 'pfx'):  # Wine saves the registry a while after a change
+        text = run(compat, engine() / 'lib/wine/x86_64-windows/reg.exe', 'query', r'HKCU\Software\Classes\nxm\shell\open\command', '/ve', read=True)
+        m = re.search(r'REG_SZ\s+(\S.*)', text)
+        return parse(m[1]) if m else None
+
+
+def link(url, compat):
+    # Any web page can offer a link, so it only ever becomes one argument of the mod manager.
+    if len(url) > 4096 or not re.fullmatch(r"nxm://[\w.~:/?#\[\]@!$&()*+,;=%-]+", url, re.A):
+        fail('this is not a Nexus Mods link')
+    found = []
+    for lib in libraries(compat or Path('/')):
+        for c in [compat] if compat else sorted((lib / 'steamapps/compatdata').glob('[0-9]*')):
+            command = link_command(c)
+            if command and c not in [f[0] for f in found]:
+                try:
+                    text = (c.parent.parent / f'appmanifest_{c.name}.acf').read_text(errors='replace')
+                    name = re.search(r'"name"\s+"([^"]*)"', text)[1]
+                    folder = c.parent.parent / 'common' / re.search(r'"installdir"\s+"([^"]*)"', text)[1]
+                except (OSError, TypeError):
+                    continue
+                found.append((c, name, folder, command))
+    if not found:
+        fail('no game has a mod manager for Nexus links yet. Add Vortex to a game under Mods and open it once.')
+    if len(found) > 1:  # the game the link is for, then whichever manager is open
+        plain = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())
+        domain = plain(url[6:].split('/')[0])
+        found = [f for f in found if domain in plain(f[1])] or found
+        found = [f for f in found if in_use(f[0] / 'pfx')] or found
+    if len(found) > 1:
+        for c, name, _, _ in found:
+            print(f'choose\t{c}\t{name}')
+        return 4
+    c, name, folder, (exe, args) = found[0]
+    if not in_use(c / 'pfx'):
+        show_steam(c, folder)
+    args = [url if a == '%1' else a for a in args]
+    # The manager may stay open for hours, so don't wait for it.
+    (c / 'mods').mkdir(parents=True, exist_ok=True)
+    with open(c / 'mods/link.log', 'w') as log:
+        subprocess.Popen([sys.executable, __file__, '--compat', str(c), '--game', str(folder), 'run', str(exe), *flags(exe),
+                          *(args if url in args else args + [url])],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    print(f'arrack: sent the link to {exe.stem} for {name}')
+    return 0
+
+
+# Mods that are files
+
+def records(compat):
+    for p in sorted((compat / 'mods').glob('*.json')):
+        yield p.stem, json.loads(p.read_text())
+
+
+def layout(names, game, mod, beside=None):
+    """Where each file in the mod goes, relative to the game's folder."""
+    paths = {}
+    for n in names:
+        p = PurePosixPath(n.replace('\\', '/'))
+        if p.is_absolute() or '..' in p.parts or not p.parts or ':' in n:
+            fail(f'unsafe path in the mod: {n}')
+        if '__MACOSX' not in p.parts and p.name != '.DS_Store':
+            paths[n] = p
+    if any(p.name.lower() == 'moduleconfig.xml' and p.parent.name.lower() == 'fomod' for p in paths.values()):
+        fail('this mod asks what to install, so it needs a mod manager such as Vortex')
+    top = {p.parts[0].lower() for p in paths.values()}
+    if 'manifest.json' in top and 'icon.png' in top:  # a Thunderstore package
+        paths = {n: p for n, p in paths.items()
+                 if len(p.parts) > 1 or p.name.lower() not in ('manifest.json', 'icon.png', 'readme.md', 'changelog.md', 'license')}
+        loader = [p.parent for p in paths.values() if p.name.lower() in ('winhttp.dll', 'version.dll') and len(p.parts) == 2]
+        if loader:  # the mod loader itself, in a folder of its own
+            return {n: p.relative_to(loader[0]) for n, p in paths.items() if loader[0] in p.parents}
+        out = {}
+        for n, p in paths.items():
+            first = p.parts[0].lower()
+            if first == 'bepinex':
+                p = PurePosixPath('BepInEx', *p.parts[1:])
+                first = p.parts[1].lower() if len(p.parts) > 2 else ''
+                rest = p.parts[2:]
+            else:
+                rest = p.parts[1:]
+            if first == 'config':
+                out[n] = PurePosixPath('BepInEx/config', *rest)
+            elif first in ('plugins', 'patchers', 'core', 'monomod'):
+                out[n] = PurePosixPath('BepInEx', first, mod, *rest)
+            else:
+                out[n] = p if p.parts[0] == 'BepInEx' else PurePosixPath('BepInEx/plugins', mod, *p.parts)
+        return out
+    # The Witcher 3: modName/content and dlcName/content
+    if paths and (game / 'content').is_dir() and all(len(p.parts) > 2 and re.match('mod|dlc', p.parts[0], re.I) and p.parts[1].lower() == 'content' for p in paths.values()):
+        return {n: PurePosixPath('Mods' if p.parts[0][:3].lower() == 'mod' else 'DLC', *p.parts) for n, p in paths.items()}
+    # Nothing but loose files that each have their own place, perhaps with a readme
+    loose = {n: p for n, p in paths.items() if p.suffix.lower() not in ('.txt', '.md', '.url', '.png', '.jpg', '.pdf')}
+    if loose and len({p.parent for p in loose.values()}) == 1 and len(next(iter(loose.values())).parts) < 3 \
+            and all(p.suffix.lower() in ('.wotmod', '.pak', '.ucas', '.utoc') for p in loose.values()):
+        return {n: single(p, game, beside) for n, p in loose.items()}
+    here = {e.name.lower() for e in game.iterdir()}
+
+    def home(paths):
+        """The one folder in the game that has all of these, as World of Tanks keeps everything in "asia"."""
+        folders = {p.parts[0].lower() for p in paths if len(p.parts) > 1}
+        found = [d for d in game.iterdir() if folders and d.is_dir() and not d.is_symlink()
+                 and folders <= {e.name.lower() for e in d.iterdir() if e.is_dir()}]
+        return PurePosixPath(found[0].name) if len(found) == 1 else None
+
+    if not top & here:
+        place = home(paths.values())
+        if place:
+            return {n: place / p for n, p in paths.items()}
+        if len(top) == 1 and all(len(p.parts) > 1 for p in paths.values()):
+            bare = {n: PurePosixPath(*p.parts[1:]) for n, p in paths.items()}
+            inner = {p.parts[0].lower() for p in bare.values()}
+            if inner & here or 'bepinex' in inner:  # only a wrapper around the game's own layout
+                return bare
+            place = home(bare.values())
+            if place:
+                return {n: place / p for n, p in bare.items()}
+    return paths
+
+
+def inside(game, rel):
+    """The real path for a mod's file, using the game's own upper and lower case, never outside the game."""
+    p = game
+    for part in PurePosixPath(rel).parts:
+        if p.is_dir():
+            names = [e.name for e in p.iterdir()]
+            if part not in names:
+                part = next((e for e in names if e.lower() == part.lower()), part)
+        p = p / part
+        if p.is_symlink():
+            fail(f'{rel} goes through a link, so it was left alone')
+    return p
+
+
+def remove(compat, game, name):
+    entry = dict(records(compat)).get(name)
+    if entry is None:
+        fail(f'no mod called {name}')
+    saved, kept = compat / 'mods' / (name + '.orig'), 0
+    if Path(entry['game']) != game:
+        fail('this mod was installed in ' + entry['game'])
+    for rel, h in entry['files'].items():
+        p = inside(game, rel)
+        original = saved / rel
+        if p.is_file() and digest(p) != h:
+            kept += 1  # changed since, by the player or a game update
+            continue
+        if original.exists():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(original, p)
+        elif p.is_file():
+            p.unlink()
+        d = p.parent
+        while d != game and d.is_dir() and not any(d.iterdir()):
+            d.rmdir()
+            d = d.parent
+    left = [p for p in saved.rglob('*') if p.is_file()] if saved.exists() else []
+    if left:
+        print(f'arrack: the original files are still in {saved}')
+    elif saved.exists():
+        shutil.rmtree(saved)
+    if left:
+        os.replace(compat / 'mods' / (name + '.json'), saved / 'arrack-mod.txt')
+    else:
+        (compat / 'mods' / (name + '.json')).unlink()
+    print(f'arrack: removed {name}' + (f', kept {kept} changed files' if kept else ''))
+
+
+def single(file, game, beside):
+    """Where one loose file belongs."""
+    kind = file.suffix.lower()
+    if kind in ('.dll', '.asi', '.ini'):
+        return (beside or game).relative_to(game) / file.name
+    if kind == '.wotmod':  # World of Tanks has a mods folder for every version
+        found = [d for d in [*game.glob('mods/[0-9]*'), *game.glob('*/mods/[0-9]*')] if d.is_dir()]
+        if found:
+            newest = max(found, key=lambda d: [int(n) for n in re.findall(r'\d+', d.name)])
+            return newest.relative_to(game) / file.name
+    if kind in ('.pak', '.ucas', '.utoc'):  # Unreal
+        found = list(game.glob('*/Content/Paks'))
+        if len(found) == 1:
+            return found[0].relative_to(game) / '~mods' / file.name
+    fail(f"Arrack doesn't know where {file.name} belongs in this game. Put it in the game's folder yourself.")
+
+
+def folder_files(folder, base):
+    """The files in a folder by their path from base."""
+    out = {}
+    for d, dirs, names in os.walk(folder):
+        for n in dirs + names:
+            p = Path(d) / n
+            if p.is_symlink():
+                fail('the mod contains links')
+            if n in names:
+                out[str(p.relative_to(base))] = p
+    return out
+
+
+def unpack(compat, game, file, beside):
+    mod = re.sub(r'[^\w .+-]', '_', file.name if file.is_dir() else file.stem).strip(' .') or 'mod'
+    if in_use(compat / 'pfx'):
+        fail('close the game and its mod programs first')
+    old = dict(records(compat))
+    if mod in old:
+        fail(f'{mod} is already installed, remove it first')
+    if (compat / 'mods' / (mod + '.orig')).exists():
+        fail(f'original files from an earlier {mod} are still in {compat / "mods" / (mod + ".orig")}')
+    kind = '' if file.is_dir() else file.suffix.lower()
+    with tempfile.TemporaryDirectory(dir=game, prefix='.arrack-mod-') as tmp:
+        if kind == '.zip':
+            if not zipfile.is_zipfile(file):
+                fail(f'{file.name} is damaged')
+            z = zipfile.ZipFile(file)
+            files = {i.filename: i for i in z.infolist() if not i.is_dir()}
+            if any(stat.S_ISLNK(i.external_attr >> 16) for i in files.values()):
+                fail('the mod contains links')
+            size = sum(i.file_size for i in files.values())
+            read = z.open
+        else:
+            base = file.parent
+            if kind in ('.7z', '.rar'):
+                base = Path(tmp) / 'unpacked'
+                base.mkdir()
+                # macOS's tar reads these too and refuses paths outside the folder. ulimit counts 512-byte blocks.
+                if subprocess.run(['/bin/sh', '-c', f'ulimit -f {MAX_UNPACKED // 512}; exec /usr/bin/tar -xf "$1" -C "$2"',
+                                   'sh', str(file), str(base)], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                    fail(f"{file.name} couldn't be unpacked. It may be damaged or have a password.")
+                files = folder_files(base, base)
+            elif file.is_dir():
+                if file.resolve() == game or game in file.resolve().parents or file.resolve() in game.parents:
+                    fail("this folder is already part of the game")
+                files = folder_files(file, base)
+            else:
+                files = {file.name: file}
+            size = sum(p.stat().st_size for p in files.values())
+            read = lambda p: open(p, 'rb')
+        if size > MAX_UNPACKED:
+            fail('the mod is too large')
+        loose = file.is_file() and kind not in ('.zip', '.7z', '.rar')
+        plan = {file.name: single(file, game, beside)} if loose else layout(files, game, mod, beside)
+        if not plan:
+            fail('the mod has no files')
+        targets = {}
+        for n, rel in plan.items():
+            p = inside(game, rel)
+            if p.is_dir() or str(p).lower() in targets:
+                fail(f'{rel} is in the way')
+            owner = next((o for o, e in old.items() if any(inside(game, f) == p for f in e['files'])), None)
+            if owner:
+                fail(f'{rel} already belongs to {owner}, remove that mod first')
+            targets[str(p).lower()] = (n, p)
+        staged = []
+        for i, (n, p) in enumerate(targets.values()):
+            part = Path(tmp) / str(i)
+            with read(files[n]) as src, open(part, 'wb') as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            staged.append((part, p, digest(part)))
+        # Written before anything changes, so a stopped install can still be removed.
+        saved = compat / 'mods' / (mod + '.orig')
+        (compat / 'mods').mkdir(parents=True, exist_ok=True)
+        for _, p, _ in staged:
+            if p.exists():
+                keep = saved / p.relative_to(game)
+                keep.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p, keep)
+        (compat / 'mods' / (mod + '.json')).write_text(json.dumps(
+            {'game': str(game), 'files': {str(p.relative_to(game)): h for _, p, h in staged}}, indent=1))
+        for part, p, _ in staged:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(part, p)
+    where = f' in {staged[0][1].parent.relative_to(game)}' if loose and staged[0][1].parent != game else ''
+    print(f'arrack: installed {mod}, {len(staged)} file{"s"[:len(staged) != 1]}{where}')
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--compat', type=Path)
+    ap.add_argument('--game', type=Path)
+    ap.add_argument('--program-dir', type=Path)
+    ap.add_argument('action', choices=('add', 'list', 'open', 'remove', 'link', 'run'))
+    ap.add_argument('what', nargs='?')
+    ap.add_argument('rest', nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+    a = ap.parse_args()
+    if a.action == 'link':
+        return link(a.what or '', a.compat and a.compat.absolute())
+    if not a.compat or not a.game:
+        fail('--compat and --game are needed')
+    compat, game = a.compat.absolute(), a.game.resolve()
+    if not game.is_dir():
+        fail(f'no game folder at {game}')
+    if a.action == 'list':
+        for n in programs(compat):
+            print('tool\t' + n)
+        for n, _ in records(compat):
+            print('mod\t' + n)
+        return 0
+    if not a.what:
+        fail(a.action + ' needs a file or a name')
+    if a.action == 'run':  # for link
+        return run(compat, a.what, *a.rest)
+    if a.action == 'remove':
+        if in_use(compat / 'pfx'):
+            fail('close the game and its mod programs first')
+        remove(compat, game, a.what)
+        return 0
+    if a.action == 'open':
+        return open_program(compat, game, a.what)
+    file = Path(a.what).absolute()
+    if not file.exists():
+        fail(f'no file at {file}')
+    kind = '' if file.is_dir() else file.suffix.lower()
+    if kind == '.exe':
+        if re.match(r'vortex-setup', file.name, re.I):  # its last page would open Vortex without the flag it needs
+            print('arrack: installing Vortex, it opens by itself', flush=True)
+            failed = start(compat, game, file, '/S')
+            for _ in range(60):  # Wine closes a little after its last program
+                if not in_use(compat / 'pfx'):
+                    break
+                time.sleep(.5)
+            return failed or open_program(compat, game, 'Vortex')
+        return start(compat, game, file, *flags(file))
+    if kind == '.msi':
+        return start(compat, game, engine() / 'lib/wine/x86_64-windows/msiexec.exe', '/i', windows_path(file))
+    beside = a.program_dir and a.program_dir.resolve()
+    unpack(compat, game, file, beside if beside and (beside == game or game in beside.parents) else None)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
