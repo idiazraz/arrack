@@ -1,0 +1,196 @@
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -68,6 +68,7 @@
+     WineWindow* mouseCaptureWindow;
+     BOOL forceNextMouseMoveAbsolute;
+     double mouseMoveDeltaX, mouseMoveDeltaY;
++    CGPoint pointerOffset, pointerFraction;
+     NSUInteger unmatchedMouseDowns;
+ 
+     NSTimeInterval lastScrollTime;
+@@ -109,6 +110,8 @@
+ @property (nonatomic) NSTimeInterval lastSetCursorPositionTime;
+ 
+     + (WineApplicationController*) sharedController;
++
++    - (CGPoint) winPointFromMouseLocation:(CGPoint)location;
+ 
+     - (void) transformProcessToForeground:(BOOL)activateIfTransformed;
+     - (void) tryToActivateIgnoringOtherApps:(BOOL)ignore;
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -163,6 +163,8 @@
+         self = [super init];
+         if (self != nil)
+         {
++            pointerFraction = CGPointMake(0.5, 0.5);
++
+             CFRunLoopSourceContext context = { 0 };
+             context.perform = PerformRequest;
+             requestSource = CFRunLoopSourceCreate(NULL, 0, &context);
+@@ -1138,10 +1140,92 @@
+         }
+     }
+ 
++    /* The Windows position for a mouse location. In Retina mode, one Mac point is
++       several Windows pixels, so a warp can't land on every pixel. pointerOffset is
++       what the last warp missed. Without it, a program that keeps moving the pointer
++       back to one spot sees it creep up and left. */
++    - (CGPoint) winPointFromMouseLocation:(CGPoint)location
++    {
++        CGRect limit = CGRectNull;
++
++        if (retina_on)
++        {
++            if (self.clippingCursor)
++                limit = clipCursorHandler.cursorClipRect;
++            else
++            {
++                const CGRect* rects;
++                NSUInteger count, i;
++
++                // Caches screenFrameCGRects if necessary
++                [self primaryScreenHeight];
++                rects = [screenFrameCGRects bytes];
++                count = [screenFrameCGRects length] / sizeof(rects[0]);
++
++                /* At the far edges, the location can be just outside the screen. */
++                for (i = 0; i < count; i++)
++                {
++                    if (CGRectContainsPoint(rects[i], location))
++                    {
++                        limit = rects[i];
++                        break;
++                    }
++                    if (CGRectContainsPoint(CGRectInset(rects[i], -1, -1), location))
++                        limit = rects[i];
++                }
++            }
++        }
++
++        location = cgpoint_win_from_mac(location);
++        if (retina_on)
++        {
++            location.x += pointerOffset.x;
++            location.y += pointerOffset.y;
++            pointerFraction.x = location.x - floor(location.x);
++            pointerFraction.y = location.y - floor(location.y);
++        }
++        location = CGPointMake(floor(location.x), floor(location.y));
++
++        if (!CGRectIsNull(limit))
++        {
++            limit = cgrect_win_from_mac(limit);
++            location.x = MAX(CGRectGetMinX(limit), MIN(location.x, CGRectGetMaxX(limit) - 1));
++            location.y = MAX(CGRectGetMinY(limit), MIN(location.y, CGRectGetMaxY(limit) - 1));
++        }
++        return location;
++    }
++
+     - (BOOL) setCursorPosition:(CGPoint)pos
+     {
++        CGPoint wanted = pos, offset = CGPointZero;
+         BOOL ret;
+ 
++        if (retina_on)
++        {
++            CGPoint landed;
++
++            wanted = cgpoint_win_from_mac(pos);
++            wanted = CGPointMake(round(wanted.x), round(wanted.y));
++
++            /* Warps drop fractions. Do it here, so that what's lost is known. */
++            if (self.clippingCursor)
++                [clipCursorHandler clipCursorLocation:&pos];
++            pos = CGPointMake(floor(pos.x), floor(pos.y));
++            if (self.clippingCursor)
++            {
++                CGRect rect = clipCursorHandler.cursorClipRect;
++                if (pos.x < CGRectGetMinX(rect)) pos.x++;
++                if (pos.y < CGRectGetMinY(rect)) pos.y++;
++            }
++
++            /* Also keep the fraction of a pixel that the last move didn't report yet. */
++            landed = cgpoint_win_from_mac(pos);
++            offset.x = wanted.x + pointerFraction.x - landed.x;
++            offset.y = wanted.y + pointerFraction.y - landed.y;
++            if (fabs(offset.x) > 2 * retina_scale + 1) offset.x = 0;
++            if (fabs(offset.y) > 2 * retina_scale + 1) offset.y = 0;
++        }
++
+         if ([windowsBeingDragged count])
+             ret = FALSE;
+         else if (self.clippingCursor && [clipCursorHandler respondsToSelector:@selector(setCursorPosition:)])
+@@ -1180,6 +1264,9 @@
+         {
+             WineEventQueue* queue;
+ 
++            pointerOffset = offset;
++            if (retina_on) pos = cgpoint_mac_from_win(wanted);
++
+             // Discard all pending mouse move events.
+             [eventQueuesLock lock];
+             for (queue in eventQueues)
+@@ -1220,7 +1307,9 @@
+         if (![clipCursorHandler startClippingCursor:rect])
+             return FALSE;
+ 
+-        [self setCursorPosition:NSPointToCGPoint([self flippedMouseLocation:[NSEvent mouseLocation]])];
++        CGPoint location = NSPointToCGPoint([self flippedMouseLocation:[NSEvent mouseLocation]]);
++        if (retina_on) location = cgpoint_mac_from_win([self winPointFromMouseLocation:location]);
++        [self setCursorPosition:location];
+ 
+         [self updateWindowsForCursorClipping];
+ 
+@@ -1422,11 +1511,11 @@
+             {
+                 if (self.clippingCursor)
+                     [clipCursorHandler clipCursorLocation:&point];
+-                point = cgpoint_win_from_mac(point);
++                point = [self winPointFromMouseLocation:point];
+ 
+                 event = macdrv_create_event(MOUSE_MOVED_ABSOLUTE, targetWindow);
+-                event->mouse_moved.x = floor(point.x);
+-                event->mouse_moved.y = floor(point.y);
++                event->mouse_moved.x = point.x;
++                event->mouse_moved.y = point.y;
+ 
+                 mouseMoveDeltaX = 0;
+                 mouseMoveDeltaY = 0;
+@@ -1567,7 +1656,7 @@
+             {
+                 macdrv_event* event;
+ 
+-                pt = cgpoint_win_from_mac(pt);
++                pt = [self winPointFromMouseLocation:pt];
+ 
+                 event = macdrv_create_event(MOUSE_BUTTON, window);
+                 event->mouse_button.button = [theEvent buttonNumber];
+@@ -1650,7 +1739,7 @@
+                 double x, y;
+                 BOOL continuous = FALSE;
+ 
+-                pt = cgpoint_win_from_mac(pt);
++                pt = [self winPointFromMouseLocation:pt];
+ 
+                 event = macdrv_create_event(MOUSE_SCROLL, window);
+                 event->mouse_scroll.x = floor(pt.x);
+@@ -2582,7 +2671,7 @@
+     OnMainThread(^{
+         NSPoint location = [NSEvent mouseLocation];
+         location = [[WineApplicationController sharedController] flippedMouseLocation:location];
+-        *pos = cgpoint_win_from_mac(NSPointToCGPoint(location));
++        *pos = [[WineApplicationController sharedController] winPointFromMouseLocation:NSPointToCGPoint(location)];
+     });
+ 
+     return TRUE;
+--- a/dlls/winemac.drv/cocoa_event.m
++++ b/dlls/winemac.drv/cocoa_event.m
+@@ -351,6 +351,7 @@
+         MacDrvEvent* event;
+ 
+         pos = cgpoint_win_from_mac(pos);
++        pos = CGPointMake(round(pos.x), round(pos.y));
+ 
+         [eventsLock lock];
+ 

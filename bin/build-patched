@@ -40,7 +40,7 @@ mkdir "$work/lib"; ln -s "$root/engine/wine/Wine Devel.app/Contents/Resources/wi
 tar xf deps/wine-11.23.tar.xz -C "$work"
 (
     cd "$work/wine-11.23"
-    for p in darwin-msync display-lock wow64-ss winemac-crossover capture-one-display direct-syscall winemac-lock-order winemac-alt-tab winemac-screen-size; do patch -p1 -F0 -f < "$root/patches/wine-11.23-$p.patch"; done
+    for p in darwin-msync display-lock wow64-ss winemac-crossover capture-one-display direct-syscall winemac-lock-order winemac-alt-tab winemac-screen-size winemac-pointer; do patch -p1 -F0 -f < "$root/patches/wine-11.23-$p.patch"; done
     mkdir ../obj; cd ../obj
     # FreeType is bundled with the engine, not installed in the system library path.
     # Only make needs Bison, which may still be building.

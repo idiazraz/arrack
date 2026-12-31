@@ -22,6 +22,7 @@
 | `wine-11.23-winemac-lock-order.patch` | Wine 11.23 | fixes a deadlock between the window and display locks |
 | `wine-11.23-winemac-alt-tab.patch` | Wine 11.23 | a full-screen game comes back after switching to another app instead of freezing |
 | `wine-11.23-winemac-screen-size.patch` | Wine 11.23 | `ARRACK_SCREEN=2560x1440`: the game sees a screen of that size and macOS fits the picture, so the display keeps its own scaling and no monitor goes black |
+| `wine-11.23-winemac-pointer.patch` | Wine 11.23, after the one above | aiming stays straight on scaled screens. Games that keep putting the mouse back on one spot saw it creep up and left, even from clicks (found in World of Tanks) |
 
 The DXMT patch has grown past its name:
 

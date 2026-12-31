@@ -21,10 +21,11 @@ int main(int argc, char **argv) {
     EnumDisplayMonitors(0, 0, one, 0);
     POINT keep, p; GetCursorPos(&keep);
     static const POINT at[] = {{0, 0}, {1, 1}, {3, 3}, {777, 333}, {1281, 719}, {2047, 1151}, {-1, -1}};
+    SetCursorPos(9, 9); /* a new Windows session already believes it is at 0,0 */
     for (unsigned i = 0; i < sizeof at / sizeof *at; i++) {
         POINT q = at[i]; if (q.x < 0) q.x = w - 2, q.y = h - 2;
-        SetCursorPos(q.x, q.y); Sleep(30); GetCursorPos(&p);
-        check(abs(p.x - q.x) <= 1 && abs(p.y - q.y) <= 1, "mouse stays where it was put", p.x - q.x, p.y - q.y);
+        SetCursorPos(q.x, q.y); Sleep(150); GetCursorPos(&p); /* after 100 ms Wine asks macOS */
+        check(p.x == q.x && p.y == q.y, "mouse stays where it was put", p.x - q.x, p.y - q.y);
     }
     SetCursorPos(keep.x, keep.y);
     WNDCLASSA c = {.lpfnWndProc = DefWindowProcA, .lpszClassName = "screen", .hbrBackground = (HBRUSH)(COLOR_WINDOW + 1)}; RegisterClassA(&c);

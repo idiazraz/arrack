@@ -123,6 +123,14 @@ $(filter-out build/tess.exe,$(DX11_CHECKS)): build/%.exe: tests/%.c | build
 test-dx11: $(DX11_CHECKS) build/winbridge.dylib
 	tests/dx11.sh
 
+build/aim.exe build/edge.exe: build/%.exe: tests/%.c | build
+	$(MINGW) -O2 -Wall $< -o $@ -luser32 -lgdi32
+build/aim: tests/aim.m | build
+	clang $(CFLAGS) -fobjc-arc -Wno-deprecated-declarations -framework Cocoa -framework IOKit -o $@ $<
+.PHONY: test-aim
+test-aim: build/aim.exe build/edge.exe build/aim
+	tests/aim.sh
+
 APP_SOURCES := $(wildcard app/Sources/*.swift)
 build/ArrackApp: $(APP_SOURCES) | build
 	swiftc -target x86_64-apple-macosx15.0 -O -parse-as-library -framework Cocoa -framework SwiftUI -framework UniformTypeIdentifiers -framework CoreServices -o $@ $(APP_SOURCES)
