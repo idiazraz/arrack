@@ -55,8 +55,12 @@ struct GameSettingsSheet: View {
                 }
                 DisclosureGroup("Advanced", isExpanded: $advanced) {
                     Picker("Game engine", selection: $settings.engine) {
-                        ForEach(EngineChoice.allCases) { Text($0.label).tag($0) }
+                        ForEach(EngineChoice.offered(installed: store.availableEngines, current: settings.engine)) { Text($0.label).tag($0) }
                     }.disabled(!settings.customEnginePath.isEmpty)
+                    if settings.engine == .accelvk {
+                        Text("Much faster in World of Tanks replays, but not tested in live battles. A graphics driver problem can freeze the Mac. Arrack returns to Metal after a graphics card reset, or if macOS or the card isn’t the tested one. The Steam overlay is off.")
+                            .font(.caption).foregroundStyle(ArrackTheme.textSecondary)
+                    }
                     if !settings.customEnginePath.isEmpty {
                         Text("A custom engine is set in your settings file.").foregroundStyle(ArrackTheme.textSecondary)
                     }

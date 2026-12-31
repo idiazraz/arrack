@@ -158,6 +158,7 @@ enum EngineChoice: String, CaseIterable, Identifiable {
     case patched = "patched"
     case run = "run"
     case dx12 = "dx12"
+    case accelvk = "accelvk"
 
     var id: String { rawValue }
     var label: String {
@@ -166,6 +167,7 @@ enum EngineChoice: String, CaseIterable, Identifiable {
         case .patched: return "DirectX 11 with audio and cloud fixes"
         case .run: return "Base engine"
         case .dx12: return "DirectX 12 (experimental)"
+        case .accelvk: return "AccelVK for DirectX 11 (experimental)"
         }
     }
 }
@@ -182,6 +184,13 @@ enum MicPolicy: String, CaseIterable, Identifiable {
         case .disable: return "Off"
         case .allowPrompt: return "Ask for permission"
         }
+    }
+}
+
+extension EngineChoice {
+    /// AccelVK has to be built separately, so it is only offered when it is there or already chosen.
+    static func offered(installed: [String], current: EngineChoice) -> [EngineChoice] {
+        allCases.filter { $0 != .accelvk || $0 == current || installed.contains($0.rawValue) }
     }
 }
 
@@ -244,6 +253,8 @@ struct GameSettings: Equatable {
                     s.engine = .run
                 } else if val == "\(arrackRoot)/engine/dx12" || val.hasSuffix("/engine/dx12") {
                     s.engine = .dx12
+                } else if val == "\(arrackRoot)/engine/accelvk" || val.hasSuffix("/engine/accelvk") {
+                    s.engine = .accelvk
                 } else {
                     s.customEnginePath = val
                 }

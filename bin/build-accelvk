@@ -1,0 +1,40 @@
+#!/bin/bash
+# Experimental: makes engine/accelvk from engine/patched and a finished AccelVK lab build. See docs/accelvk.md.
+#   build-accelvk /path/to/accelvk [ENGINE FOLDER]
+# Only copies files. Nothing is started and no graphics card is used.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+src=$(cd "${1:?supply the AccelVK build folder}" && pwd)
+engines=${2:-$root/engine}
+base=$engines/patched out=$engines/accelvk part=$engines/accelvk.part
+[ -x "$base/bin/wine" ] || { echo "run bin/build-patched first" >&2; exit 1; }
+[ "$("$base/bin/wine" --version)" = wine-11.23 ] || { echo "AccelVK needs the Wine 11.23 engine" >&2; exit 1; }
+wine=$src/build/winevk/obj/dlls unix=lib/wine/x86_64-unix pe=lib/wine/x86_64-windows
+grep -aq libvulkan.1.dylib "$wine/win32u/win32u.so"
+grep -aq ARRACK_SCREEN "$wine/winemac.drv/winemac.so"
+nm -gU "$src/build/n21-lab.dylib" | grep -q _vk_icdGetInstanceProcAddr
+nm -gU "$root/build/winbridge.dylib" | grep -q _arrack_count_frame || { echo "run make first" >&2; exit 1; }
+
+rm -rf "$part"; cp -cR "$base" "$part"
+# A new file each time: macOS remembers the signature of a file that was overwritten.
+put() { cp "$1" "$part/$2.new"; mv -f "$part/$2.new" "$part/$2"; }
+put "$wine/win32u/win32u.so" $unix/win32u.so
+put "$wine/winemac.drv/winemac.so" $unix/winemac.so
+put "$wine/winevulkan/winevulkan.so" $unix/winevulkan.so
+put "$wine/winevulkan/x86_64-windows/winevulkan.dll" $pe/winevulkan.dll
+rm -f "$part/lib"/libvulkan*.dylib "$part/lib/libMoltenVK.dylib" "$part/share/vulkan/icd.d"/*
+put "$src/build/vulkan-loader/loader/libvulkan.1.dylib" lib/libvulkan.1.dylib
+put "$src/build/n21-lab.dylib" lib/libvulkan_radeon.dylib
+put "$root/build/winbridge.dylib" lib/winbridge.dylib
+ln -s libvulkan.1.dylib "$part/lib/libvulkan.dylib"
+sed 's|\./build/mesa/src/amd/vulkan/|../../../lib/|' "$src/accelvk_icd.json" > "$part/share/vulkan/icd.d/accelvk.json"
+grep -q '"../../../lib/libvulkan_radeon.dylib"' "$part/share/vulkan/icd.d/accelvk.json"
+for d in d3d11 dxgi; do
+    put "$src/build/dxvk/src/$d/$d.dll" $pe/$d.dll
+    # Marks the file as part of Wine, so games' own Windows folders don't need to change.
+    printf 'Wine builtin DLL\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0' | dd of="$part/$pe/$d.dll" bs=1 seek=64 conv=notrunc 2>/dev/null
+done
+old=
+if [ -e "$out" ]; then old=$engines/accelvk.old; rm -rf "$old"; mv "$out" "$old"; fi
+mv "$part" "$out"; [ -z "$old" ] || rm -rf "$old"
+echo "==> $out ready, see docs/accelvk.md"

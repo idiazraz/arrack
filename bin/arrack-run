@@ -43,6 +43,24 @@ else
     case "$pick" in ''|*[!a-z0-9]*) ;; *) [ ! -x "$repo/engine/$pick/bin/wine" ] || engine=$repo/engine/$pick ;; esac
 fi
 [ -z "$why" ] || echo "arrack: graphics=${engine##*/}: $why" >&2
+# AccelVK talks to the graphics card's driver itself, so it is only used on the exact Mac it was tested on.
+icd=$engine/share/vulkan/icd.d/accelvk.json
+if [ -f "$icd" ]; then
+    if [ "$standalone" = 1 ]; then d=${ARRACK_PREFIX:-$root/compatdata/standalone/pfx}; else d=${ARRACK_PREFIX:-$root/compatdata/$appid/pfx}; fi
+    d=$(dirname "$d")
+    if vars=$("$repo/bin/arrack-select" --accelvk "$d/arrack-accelvk.json" "$d/settings"); then
+        while IFS= read -r l; do export "${l?}"; done <<< "$vars"
+        export VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" DXVK_LOG_LEVEL=${DXVK_LOG_LEVEL:-warn} DXVK_LOG_PATH=none
+        export MESA_SHADER_CACHE_DIR="${MESA_SHADER_CACHE_DIR:-$root/accelvk-cache}"
+        mkdir -p "$MESA_SHADER_CACHE_DIR"
+        [ -z "${ARRACK_FPS_CAP:-}" ] || export DXVK_FRAME_RATE="$ARRACK_FPS_CAP"
+        [ "$hud" != 1 ] || export DXVK_HUD=${DXVK_HUD:-fps}
+        ARRACK_OVERLAY=0 # Steam's overlay draws with Metal
+    else
+        engine=$repo/engine/run
+        [ ! -x "$repo/engine/patched/bin/wine" ] || engine=$repo/engine/patched
+    fi
+fi
 wine=$engine/bin/wine
 [ -x "$wine" ] || die "Wine engine not installed at $wine"
 echo "arrack: engine=$engine" >&2
@@ -226,6 +244,7 @@ for f in steam.exe steamclient.dll steamclient64.dll; do put "$engine/lib/winste
 
 # Set last: macOS strips DYLD_* from anything started through a system tool.
 cd "${ARRACK_CWD:-$(dirname "$exe")}"
+[ ! -f "$engine/share/vulkan/icd.d/accelvk.json" ] || export DYLD_FALLBACK_LIBRARY_PATH="$engine/lib:/usr/lib"
 export DYLD_INSERT_LIBRARIES="$bridge${DYLD_INSERT_LIBRARIES:+:$DYLD_INSERT_LIBRARIES}"
 # That includes Steam's overlay, which only works when it is loaded from the start. ARRACK_OVERLAY=0 leaves it out.
 overlay=$STEAM_COMPAT_CLIENT_INSTALL_PATH/gameoverlayrenderer.dylib

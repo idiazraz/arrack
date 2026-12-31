@@ -227,7 +227,7 @@ final class ArrackStore: ObservableObject {
 
         // 3. Engines
         var engs: [String] = []
-        for name in ["patched", "run", "dx12", "mgrr"] {
+        for name in ["patched", "run", "dx12", "accelvk", "mgrr"] {
             if fm.isExecutableFile(atPath: "\(root)/engine/\(name)/bin/wine") {
                 engs.append(name)
             }

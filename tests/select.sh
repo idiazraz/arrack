@@ -126,5 +126,40 @@ assert run(only12, **on)[0] == 'dx12'
 report.write_text(header + '[41] Channel: GFX (HW [00])\n  Sent to HW: TS = 1\n' + pending)
 os.utime(report, (time.time() + 5,) * 2)
 out, err = run(only12, **on); assert out == 'patched' and 'reset' in err
+for f in reports.iterdir(): f.unlink()
+
+# AccelVK chosen by hand: only the tested card and macOS build, and not again after a reset.
+import plistlib
+def cards(device=0x73bf, revision=0xc1, driver='AMDRadeonX6000_AMDNavi21GraphicsAccelerator', count=1):
+    raw = lambda n: n.to_bytes(4, 'little')
+    pci = [{'vendor-id': raw(0x1002), 'device-id': raw(device), 'revision-id': raw(revision),
+            'IORegistryEntryChildren': [{'IORegistryEntryID': 70 + i}]} for i in range(count)]
+    (tmp / 'gpu.plist').write_bytes(plistlib.dumps([{'IORegistryEntryID': 70 + i, 'IOClass': driver} for i in range(count)]))
+    (tmp / 'pci.plist').write_bytes(plistlib.dumps(pci))
+script(tmp / 'path/ioreg', f'case "$*" in *IOPCIDevice*) cat "{tmp}/pci.plist" ;; *) cat "{tmp}/gpu.plist" ;; esac\n')
+one, saved = tmp / 'game/accelvk.json', tmp / 'game/settings'
+(tmp / 'sel.py').write_text(f"""import sys
+from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
+m = SourceFileLoader('m', {str(tool)!r}).load_module()
+m.macos_build = lambda: sys.argv.pop()
+sys.argv[1:] = ['--accelvk', {str(one)!r}, {str(saved)!r}, sys.argv[1]]
+m.main()
+""")
+def ask(build='25G450'):
+    r = subprocess.run([sys.executable, '-W', 'ignore', tmp / 'sel.py', build], capture_output=True, text=True,
+        env={**os.environ, 'PATH': f"{tmp / 'path'}:{os.environ['PATH']}", 'ARRACK_REPORTS': str(reports), 'ARRACK_LAST_FRAMES': '0'})
+    return r.returncode, r.stdout, r.stderr
+for wrong in ({'device': 0x73a5}, {'revision': 0xc0}, {'driver': 'AMDRadeonX6000_AMDNavi23GraphicsAccelerator'}, {'count': 2}, {'count': 0}):
+    cards(**wrong); code, out, err = ask(); assert code == 1 and not out and 'only runs on' in err, (wrong, err)
+cards(); assert ask('25G451')[0] == 1 and not one.exists()
+code, out, err = ask(); assert code == 0 and 'ARRACK_N21_ID=70\n' in out, err
+assert ask()[0] == 0
+report.write_text('Application:         wine\n'); os.utime(report, (time.time() + 5,) * 2)
+code, out, err = ask(); assert code == 1 and not out and 'reset' in err and 'save the game settings' in err, err
+assert ask()[0] == 1  # stays off
+saved.write_text(''); os.utime(saved, (time.time() + 9,) * 2); assert ask()[0] == 0
+one.write_text('[broken'); saved.unlink(); assert ask()[0] == 1
+(tmp / 'pci.plist').write_text('junk'); assert ask()[0] == 1
 print('graphics selector checks passed')
 PY

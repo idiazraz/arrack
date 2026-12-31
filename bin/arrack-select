@@ -2,12 +2,17 @@
 """Pick the graphics path for a game: prints an engine name, and the reason on stderr.
 
     arrack-select [--state FILE] GAME.exe
+    arrack-select --accelvk STATE SETTINGS
 
 Only asked when neither the player nor a game profile has chosen an engine. It looks at the
 graphics card (from the I/O registry, nothing is drawn) and at the DirectX files the game names.
 FILE remembers the last automatic choice, so an experimental engine that failed isn't picked twice.
+
+The second form is asked before every start with AccelVK, also when the player chose it. It prints the
+NAME=value lines the engine needs, or fails with the reason. After a graphics card reset it keeps failing
+until the game's SETTINGS file is saved again.
 """
-import json, mmap, os, re, struct, subprocess, sys, time
+import json, mmap, os, plistlib, re, struct, subprocess, sys, time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -16,6 +21,8 @@ REPORTS = Path(os.environ.get('ARRACK_REPORTS') or '/Library/Logs/DiagnosticRepo
 # A place for AccelVK, which Arrack doesn't include. It stays off until 'enabled' is set here and
 # the GPU family and exact macOS build have been tested together.
 ACCELVK = {'enabled': False, 'engine': 'accelvk', 'tested': set()}
+# What a player may choose by hand: PCI vendor, device and revision, driver class and macOS build.
+ACCELVK_CARDS = {(0x1002, 0x73bf, 0xc1, 'AMDRadeonX6000_AMDNavi21GraphicsAccelerator', '25G450')}  # RX 6800 XT
 
 APIS = {
     'DirectX 12': ('d3d12.dll', 'd3d12core.dll'),
@@ -176,7 +183,57 @@ def wine_reset(text):
     return False
 
 
-def failure(state):
+def registry(kind, depth):
+    return plistlib.loads(subprocess.check_output(['ioreg', '-ar', '-c', kind, depth], timeout=5))
+
+
+def accelvk_card(build):
+    """Registry ID of the only tested card in this Mac, or None. AccelVK uses the card's driver directly."""
+    def number(card, key):
+        raw = card.get(key)
+        return int.from_bytes(raw, 'little') if isinstance(raw, bytes) and len(raw) == 4 else None
+    try:
+        classes = {a['IORegistryEntryID']: a.get('IOClass') for a in registry('IOAccelerator', '-d1')}
+        found = {child['IORegistryEntryID']
+                 for card in registry('IOPCIDevice', '-d2')
+                 for child in card.get('IORegistryEntryChildren', [])
+                 if child.get('IORegistryEntryID') in classes
+                 and (*(number(card, k) for k in ('vendor-id', 'device-id', 'revision-id')),
+                      classes[child['IORegistryEntryID']], build) in ACCELVK_CARDS}
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException, KeyError, ValueError,
+            TypeError, AttributeError):
+        return None
+    return found.pop() if len(found) == 1 else None
+
+
+def accelvk(state_file, settings):
+    """(lines for the environment, reason not to start)"""
+    build = macos_build()
+    card = accelvk_card(build)
+    if not card:
+        return None, 'AccelVK only runs on an RX 6800 XT with macOS build 25G450'
+    try:
+        started = json.loads(state_file.read_text())['started']
+    except FileNotFoundError:
+        started = None
+    except (OSError, ValueError, KeyError, TypeError):
+        started = 0  # unreadable: count every reset report
+    if started is not None:
+        try:
+            started = max(started, settings.stat().st_mtime)
+        except (OSError, TypeError):
+            pass
+        why = failure({'started': started}, frames=False)
+        if why:
+            return None, why + ', save the game settings again to allow it'
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    temp = state_file.with_suffix('.new')
+    temp.write_text(json.dumps({'started': int(time.time()) if started is None else started}) + '\n')
+    temp.replace(state_file)
+    return [f'ARRACK_N21_ID={card}', 'ACCELVK_DISABLE_RT=1', 'ARRACK_VK_BATCH=1'], None
+
+
+def failure(state, frames=True):
     """Why the last automatically chosen experimental engine shouldn't be used again, or None."""
     started = state.get('started', 0)
     for report in REPORTS.glob('*.gpuRestart'):
@@ -185,7 +242,7 @@ def failure(state):
                 return 'the graphics card reset after it was last used'
         except OSError:
             pass
-    if os.environ.get('ARRACK_LAST_FRAMES') == '0':
+    if frames and os.environ.get('ARRACK_LAST_FRAMES') == '0':
         return "it didn't draw anything last time"
     return None
 
@@ -224,6 +281,15 @@ def choose(apis, source, card, metal3, build, failed, allow12, have):
 
 def main():
     args = sys.argv[1:]
+    if args[:1] == ['--accelvk']:
+        try:
+            lines, why = accelvk(Path(args[1]), Path(args[2]))
+        except OSError as e:
+            lines, why = None, f"couldn't remember this start: {e}"
+        if why:
+            sys.exit(f'arrack: not using AccelVK: {why}')
+        print('\n'.join(lines))
+        return
     state_file = None
     if args[:1] == ['--state']:
         state_file, args = Path(args[1]), args[2:]

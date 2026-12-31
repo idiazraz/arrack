@@ -146,7 +146,27 @@ selector 'exit 1'; pickrun; has "selector fails" "picked=patched"
 selector 'echo missing'; pickrun; has "selector picks a missing engine" "picked=patched"
 selector 'echo ../engine/dx12'; pickrun; has "selector prints a path" "picked=patched"
 cp "$here/bin/arrack-select" "$frepo/bin/arrack-select"; pickrun; has "real selector" "picked=patched"; has "real selector explains itself" "arrack: graphics=patched: "
+# AccelVK gets its environment only when the check passes, otherwise the game starts with Metal.
+cp -R "$frepo/engine/patched" "$frepo/engine/accelvk"; mkdir -p "$frepo/engine/accelvk/share/vulkan/icd.d"
+echo '{}' > "$frepo/engine/accelvk/share/vulkan/icd.d/accelvk.json"
+# Compiled, because macOS strips DYLD_* from scripts.
+clang -arch x86_64 -x c -o "$frepo/engine/accelvk/bin/wine" - <<'C'
+#include <stdio.h>
+#include <stdlib.h>
+#define E(n) (getenv(n) ? getenv(n) : "")
+int main(void) { return printf("picked=accelvk id=%s icd=%s cap=%s hud=%s libs=%s dyld=%s\n", E("ARRACK_N21_ID"), E("VK_DRIVER_FILES"),
+    E("DXVK_FRAME_RATE"), E("DXVK_HUD"), E("DYLD_FALLBACK_LIBRARY_PATH"), E("DYLD_INSERT_LIBRARIES")) < 0; }
+C
+accel() { out=$(ARRACK_ENGINE="$frepo/engine/accelvk" ARRACK_FPS_CAP=144 "$frepo/bin/arrack-run" --appid 620 hud=1 "$g" 2>&1); }
+cp "$ARRACK_ENGINE/lib/winbridge.dylib" "$t/steam/gameoverlayrenderer.dylib"
+selector 'echo ARRACK_N21_ID=70'; accel
+has "AccelVK starts" "picked=accelvk id=70 icd=$frepo/engine/accelvk/share/vulkan/icd.d/accelvk.json cap=144 hud=fps libs=$frepo/engine/accelvk/lib:/usr/lib dyld=$frepo/engine/accelvk/lib/winbridge.dylib"
+n=$((n+1)); case "$out" in *gameoverlayrenderer*) bad=$((bad+1)); echo "FAIL AccelVK loads the Steam overlay" ;; esac
+selector 'echo "arrack: not using AccelVK: test" >&2; exit 1'; accel
+has "AccelVK refused" "picked=patched"; has "refusal is explained" "not using AccelVK: test"
+rm "$t/steam/gameoverlayrenderer.dylib"
 rm "$frepo/bin/arrack-select"
+accel; has "AccelVK without the check" "picked=patched"
 rm -rf "$frepo/engine/patched"
 out=$(env -u ARRACK_ENGINE "$frepo/bin/arrack-run" --appid 620 "$g" 2>&1); has "fallback to run without patched" "picked=run"
 n=$((n+1))

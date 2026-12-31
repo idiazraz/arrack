@@ -1,5 +1,6 @@
 // Frame log: with ARRACK_FPS_LOG=FILE, appends "time fps slowest-frame-ms sound-gaps" once a second.
-// DXMT asks its Metal layer for one drawable per frame, so that is what is counted.
+// DXMT asks its Metal layer for one drawable per frame, so that is what is counted. AccelVK doesn't use
+// Metal and calls arrack_count_frame itself.
 // ARRACK_FPS_CAP=N holds the game to N frames a second. DXMT's own limit rounds to the screen's refresh:
 // 120 became 90 on a 180 Hz screen.
 // ARRACK_GPU_LOG=1 prints which passes failed after a GPU reset (DXMT_LABEL_PASSES=1 names them).
@@ -75,12 +76,8 @@ static void watch_gpu(CAMetalLayer *layer) {
     [q release];
 }
 
-static id counted_next(id self, SEL sel) {
-    static dispatch_once_t once;
-    if (gpu_log) dispatch_once(&once, ^{ watch_gpu(self); });
-    if (gap) hold_back();
-    id d = real_next(self, sel);
-    if (!d || out < 0) return d;
+__attribute__((visibility("default"))) void arrack_count_frame(void) {
+    if (out < 0) return;
     static uint64_t first, last, slowest; static unsigned frames;
     uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     char line[96]; int len = 0;
@@ -94,6 +91,14 @@ static id counted_next(id self, SEL sel) {
     }
     os_unfair_lock_unlock(&lock);
     if (len > 0) (void)!write(out, line, len);
+}
+
+static id counted_next(id self, SEL sel) {
+    static dispatch_once_t once;
+    if (gpu_log) dispatch_once(&once, ^{ watch_gpu(self); });
+    if (gap) hold_back();
+    id d = real_next(self, sel);
+    if (d) arrack_count_frame();
     return d;
 }
 

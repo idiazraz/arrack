@@ -50,6 +50,11 @@ struct LauncherProbe {
             print("screen [\(size)]: \(GameSettings(screenSize: size).validScreenSize)")
         }
 
+        print("accelvk kept=\(saved("ARRACK_ENGINE=/a/engine/accelvk\n"))")
+        for (have, now) in [([], .auto), (["accelvk"], .auto), ([], .accelvk)] as [([String], EngineChoice)] {
+            print("accelvk offered=\(EngineChoice.offered(installed: have, current: now).contains(.accelvk))")
+        }
+
         guard let game = games.first(where: { $0.appid == 1 }) else { exit(1) }
         let store = ArrackStore()
         do {

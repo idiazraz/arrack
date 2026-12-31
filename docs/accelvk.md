@@ -1,7 +1,9 @@
-# AccelVK lab results
+# AccelVK (experimental)
 
-**Arrack doesn't include this and can't turn it on.** It was tested on one Radeon RX 6800 XT, with macOS build 25G450, using
-recorded World of Tanks battles. Live battles, other games and other graphics cards haven't been tried.
+**Experimental, and only for one card.** Arrack can use AccelVK on a Radeon RX 6800 XT with macOS build 25G450, if you build
+it yourself and choose it for a game. It isn't in Arrack's downloads, and the changes AccelVK needed for this card aren't
+published yet. It was tested with recorded World of Tanks battles. Live battles, other games and other graphics cards haven't
+been tried.
 
 Arrack normally turns DirectX 11 into Metal with DXMT. In the lab, [DXVK](https://github.com/doitsujin/dxvk) turns it into
 Vulkan, and [AccelVK](https://github.com/Tesget512/AccelVK), a Mac version of the RADV driver, sends that to Apple's AMD
@@ -30,6 +32,9 @@ Four more replays with 4 cores, for about 60 seconds of each battle:
 | `105_germany` | 278 fps | 269 | 172 |
 | `19_monastery` | 228 fps | 215 | 197 |
 
+The packaged engine, started by `bin/arrack-run` with an ordinary Windows folder, ran the first replay for six minutes at 237 fps
+on average. The slowest 5% of seconds were below 213, the slowest second was 143, and the longest single frame took 64 ms.
+
 There was no graphics reset in any of these runs. One screenshot from each of the four showed no visible errors.
 
 DXMT hasn't been measured on the same stretch of the same replay, so these numbers aren't a comparison with the engine you have.
@@ -41,8 +46,27 @@ DXMT hasn't been measured on the same stretch of the same replay, so these numbe
 - A guard compares the graphics card's reset counter and macOS's reset reports before, during and after each run, and refuses
   to start again if a run was cut off.
 
-## Before it could be an option
+## Use it
 
-- longer sessions and live battles without a graphics reset
-- a packaged engine, and a way to choose it in the app
-- a check that lets it run only on a card and macOS build that were tested. Every other card stays on DXMT
+1. Build the lab version of AccelVK, then run `bin/build-accelvk /path/to/accelvk`. It copies `engine/patched` to
+   `engine/accelvk` and replaces only the graphics parts.
+2. In the launcher, open the game's settings and choose **AccelVK for DirectX 11 (experimental)** under Advanced, or put
+   `ARRACK_ENGINE=/path/to/Arrack/engine/accelvk` in its [settings file](settings.md).
+3. To go back, choose **Automatic**. The game's Windows folder is the same for both.
+
+Arrack never picks it by itself. Before each start, `bin/arrack-select` checks the card's exact model and revision, its driver
+and the macOS build. If anything differs, or a Wine program reset the graphics card since the game first used AccelVK, the
+game starts with DXMT and `arrack.log` says why. Saving the game's settings again allows AccelVK after a reset.
+
+What's different while it's on:
+
+- AccelVK uses Apple's graphics driver directly. A mistake there can freeze the picture or the whole Mac.
+- The Steam overlay is off, because it draws with Metal.
+- `ARRACK_FPS_CAP` and the on-screen counter use DXVK's versions. The launcher's frame log works as usual.
+- Only 64-bit DirectX 11 games use it. 32-bit programs, such as some game launchers, keep DXMT.
+
+## Still to do
+
+- live battles, and a start through Steam and the game's own launcher
+- other games, other cards and other macOS builds
+- publishing the AccelVK changes

@@ -52,7 +52,7 @@ I just wanted to click **Play** without rebooting. Arrack brings **Install** and
 | 🟢 **Settings for each game** | [in the Arrack app](docs/launcher.md): frame limit, processor cores, screen size and launch options |
 | 🟡 **DirectX 11** | several games play well; World of Tanks is playable, with uneven frame rates and occasional freezes |
 | 🟠 **DirectX 12** | [experimental](docs/dx12.md): the Shadow of the Tomb Raider demo runs at about 60 fps on an RX 6800 XT, no other games tried yet |
-| 🧪 **AccelVK (Vulkan)** | [a lab test, not included yet](docs/accelvk.md): five World of Tanks replays averaged 228 to 299 fps at 2560×1440 on an RX 6800 XT |
+| 🧪 **AccelVK (Vulkan)** | [experimental, RX 6800 XT only](docs/accelvk.md), not in the downloads and not tested in live battles: five World of Tanks replays averaged 228 to 299 fps at 2560×1440 on an RX 6800 XT |
 | 🔴 **Kernel anti-cheat** | not working, and Arrack will never try to get around it |
 | ⚪ **Apple Silicon** | not supported, use [NotProton](https://github.com/NotProtonNot/NotProton) |
 
@@ -109,7 +109,7 @@ it's called arrack because arrack is a southeast asian spirit and this runs on w
 - **[NotProton](https://github.com/NotProtonNot/NotProton)**, for the idea behind the add-on and the Mac version of the Steam bridge
 - **[Valve's Proton](https://github.com/ValveSoftware/Proton)**, for the Steam bridge itself, `lsteamclient`
 - **[Blacksmith](https://github.com/frumplethrall/Blacksmith.vineyard)**, for fast sync (LGPL-2.1)
-- **[AccelVK](https://github.com/Tesget512/AccelVK)** and **[DXVK](https://github.com/doitsujin/dxvk)**, for the [Vulkan lab test](docs/accelvk.md)
+- **[AccelVK](https://github.com/Tesget512/AccelVK)** and **[DXVK](https://github.com/doitsujin/dxvk)**, for the [experimental Vulkan engine](docs/accelvk.md)
 - **[llvm-mingw](https://github.com/mstorsjo/llvm-mingw)**, the Windows compiler
 - **[Madeira](https://github.com/willfaust/Madeira)**, for the inspiration, and for pointing us to two DXMT bugs
 - **[MAC-TONIUM](https://github.com/N1rt0nG1thub/MAC-TONIUM)** by N1rt0nG1thub (MIT), for the [launcher ideas](docs/launcher.md) we plan to use: the game

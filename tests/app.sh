@@ -172,6 +172,10 @@ has "core limit survives saving" "$out" "cores kept=ARRACK_CPUS=4;, all=ARRACK_C
 has "new core limit replaces an unreadable one" "$out" "cores replaced=ARRACK_CPUS=6;OTHER=1;"
 has "screen size and options survive saving" "$out" "display kept=ARRACK_SCREEN=2560x1440;ARRACK_ARGS=-dir=a -novid;OTHER=1;"
 has "core choices fit the Mac" "$out" "core choices=[2, 4, 6] [2, 4, 5, 6, 8, 12, 16, 24]"
+has "AccelVK choice is kept" "$out" "accelvk kept=ARRACK_ENGINE=/a/engine/accelvk;"
+has "AccelVK offered only when installed or chosen" "$out" "accelvk offered=false
+accelvk offered=true
+accelvk offered=true"
 has "blank screen size" "$out" "screen []: true"
 has "full screen size" "$out" "screen [2560x1440]: true"
 has "screen width alone" "$out" "screen [2560]: true"

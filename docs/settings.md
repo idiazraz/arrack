@@ -23,7 +23,7 @@ hangs during microphone setup while leaving voice chat working once permission i
 
 ## How the graphics engine is chosen
 
-1. `ARRACK_ENGINE` in the game's settings, then the game's built-in profile. These always win.
+1. `ARRACK_ENGINE` in the game's settings, then the game's built-in profile. These win, except that AccelVK also has to pass [its check](accelvk.md#use-it).
 2. Otherwise `bin/arrack-select` looks at the graphics card and at the DirectX files the game names:
 
 | Game | Graphics card | Choice |
@@ -39,7 +39,8 @@ If an experimental engine picked this way drew nothing, or a Wine program reset 
 picked for that game again. Delete `arrack-graphics.json` in the game's folder to try again. This can't tell which Wine
 program caused a reset, and closing a game before its first picture also counts.
 
-There is a place in `bin/arrack-select` for [AccelVK](https://github.com/Tesget512/AccelVK). It is switched off and Arrack doesn't include it. See [the lab results](accelvk.md).
+[AccelVK](accelvk.md) is never picked automatically. If you build it and choose it for a game, it runs only on the card and
+macOS build it was tested on, and otherwise the game starts with DXMT.
 
 ## World of Tanks
 
