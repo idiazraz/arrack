@@ -552,7 +552,7 @@ final class ArrackStore: ObservableObject {
     }
 
     func markSetupComplete() {
-        let payload = "{\"completedAt\":\"" + ISO8601DateFormatter().string(from: Date()) + "\",\"version\":\"0.4.0-alpha\"}\n"
+        let payload = "{\"completedAt\":\"" + ISO8601DateFormatter().string(from: Date()) + "\",\"version\":\"0.4.1-alpha\"}\n"
         do {
             try payload.write(toFile: setupMarkerPath, atomically: true, encoding: .utf8)
         } catch {
