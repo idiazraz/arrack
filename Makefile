@@ -34,6 +34,7 @@ test: all
 	tests/freeze.sh
 	tests/compat.sh
 	tests/app.sh
+	tests/install.sh
 # Needs the unpacked engine. Shows a small window for 4 seconds.
 test-gpu: all build/capture.dylib build/d3d11.exe
 	tests/gpu.sh

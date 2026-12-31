@@ -4,7 +4,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
 commit=ca4f7fb1865e8b5bf4e09026ed1763898b2e6709 # v0.81
-[ -d engine/run ] || { echo "run bin/build-engine first" >&2; exit 1; }
+[ "${1:-}" = --dx11 ] || [ -d engine/run ] || { echo "run bin/build-engine first" >&2; exit 1; }
 src=$root/deps/dxmt-dx12 kit=$root/build/dx12-kit; mkdir -p deps build
 
 [ -x deps/meson/bin/ninja ] || { python3 -m venv deps/meson; deps/meson/bin/pip install -q --disable-pip-version-check meson==1.11.2 ninja; }
@@ -18,7 +18,7 @@ fixes="split-tessellation empty-slots object-buffers missing-outputs depth-bias 
 patches="$fixes dx12"; dx12=true; dlls="d3d11 dxgi d3d12"
 if [ "${1:-}" = --dx11 ]; then
     work=${2:?missing staging directory}
-    [ -d "$work/run/lib/wine" ] || exit 1
+    mkdir -p "$work/dx11"
     kit="$work/kit"
     # Only export pinned files. The DX12 checkout may have local edits.
     mkdir "$work/dxmt"
@@ -65,14 +65,13 @@ l=$kit/lib/wine/x86_64-windows; llvm-ar rcs "$l/libwinecrt0.a" "$kit/stub.o"
 for n in ntdll dbghelp; do cp "$(x86_64-w64-mingw32-clang -print-file-name=lib$n.a)" "$l/"; done
 
 [ -f "$src/build/build.ninja" ] || (cd "$src" && meson setup build -Dbuildtype=release -Dwine_install_path="$kit" -Denable_d3d12="$dx12" --cross-file=build-win64.txt > "$root/build/dx12-build.log" 2>&1) || { tail -5 build/dx12-build.log >&2; exit 1; }
-ninja -j8 -C "$src/build" $(for d in $dlls; do echo "src/$d/$d.dll"; done) >> build/dx12-build.log 2>&1 || { grep -E 'error|FAILED' build/dx12-build.log | head >&2; exit 1; }
+ninja -j"${JOBS:-$(sysctl -n hw.logicalcpu)}" -C "$src/build" $(for d in $dlls; do echo "src/$d/$d.dll"; done) >> build/dx12-build.log 2>&1 || { grep -E 'error|FAILED' build/dx12-build.log | head >&2; exit 1; }
 if [ "$dx12" = false ]; then
     for d in $dlls; do
         file="$src/build/src/$d/$d.dll"
         "$kit/bin/winebuild" --builtin "$file"
-        cp "$file" "$work/run/lib/wine/x86_64-windows/"
+        cp "$file" "$work/dx11/"
     done
-    bin/build-dxmt-mac "$src" "$work/run/lib/wine/x86_64-unix/winemetal.so"
     exit 0
 fi
 make -s build/winbridge-dx12.dylib

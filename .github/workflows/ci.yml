@@ -40,7 +40,7 @@ jobs:
 
       - name: Verify shell scripts and Python syntax
         run: |
-          for f in bin/arrack-run bin/arrack-steam bin/install-app bin/check-cloud bin/build-patched bin/build-dx12 bin/build-engine; do
+          for f in install.sh bin/setup bin/setup-bridge-deps bin/fetch-components bin/arrack-run bin/arrack-steam bin/install-app bin/check-cloud bin/build-patched bin/build-dx12 bin/build-engine; do
             bash -n "$f"
           done
           python3 -m py_compile bin/test-game bin/arrack-profile bin/arrack-report bin/check-gpu

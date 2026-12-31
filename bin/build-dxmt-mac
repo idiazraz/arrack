@@ -1,21 +1,23 @@
 #!/bin/bash
 # The Mac half of DXMT (winemetal.so), which turns a game's shaders into Metal. Used by bin/build-dx12.
 #   bin/build-dxmt-mac <patched DXMT source> <output file>
+#   bin/build-dxmt-mac --fetch    only downloads LLVM
 # Fetches LLVM 15.0.7 the first time: a 700 MB download, 190 MB kept.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-[ $# = 2 ] || { echo "usage: bin/build-dxmt-mac <DXMT source> <output file>" >&2; exit 2; }
-src=$(cd "$1" && pwd) out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+[ $# = 2 ] || [ "${1:-}" = --fetch ] || { echo "usage: bin/build-dxmt-mac <DXMT source> <output file>" >&2; exit 2; }
 llvm=$root/deps/llvm-15.0.7 wine=$root/engine/run/lib/wine/x86_64-unix
 
 if [ ! -d "$llvm" ]; then
     f=$root/deps/llvm-15.0.7.tar.xz
     [ -f "$f" ] || { curl -fL --retry 3 -o "$f.part" "https://github.com/llvm/llvm-project/releases/download/llvmorg-15.0.7/clang%2Bllvm-15.0.7-x86_64-apple-darwin21.0.tar.xz"; mv "$f.part" "$f"; }
-    echo "d16b6d536364c5bec6583d12dd7e6cf841b9f508c4430d9ee886726bd9983f1c  $f" | shasum -a 256 -c - >/dev/null || { echo "checksum mismatch: $f" >&2; exit 1; }
+    echo "d16b6d536364c5bec6583d12dd7e6cf841b9f508c4430d9ee886726bd9983f1c  $f" | shasum -a 256 -c - >/dev/null || { rm -f "$f"; echo "checksum mismatch: $f, deleted it" >&2; exit 1; }
     rm -rf "$llvm.part"; mkdir "$llvm.part"
     tar xf "$f" -C "$llvm.part" --strip-components 1 '*/include/llvm' '*/include/llvm-c' '*/lib/libLLVM*.a'
     mv "$llvm.part" "$llvm"; rm -f "$f"
 fi
+[ "$1" != --fetch ] || exit 0
+src=$(cd "$1" && pwd) out=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # DXMT's helper shaders need Apple's Metal compiler, which only comes with Xcode: take the compiled ones from its release.
@@ -35,7 +37,7 @@ inc="-Iinclude -Ilibs -Iinclude/native/windows -Iinclude/native/directx -Isrc/ai
 c="-arch x86_64 -mmacosx-version-min=15.0 -O3 -DNDEBUG -w -fblocks -DDXMT_PAGE_SIZE=4096 $inc"
 export tmp c cxx="-std=c++20 -fno-exceptions -funwind-tables -fno-rtti -D_FILE_OFFSET_BITS=64 -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS -D__STDC_LIMIT_MACROS"
 { find src/airconv -name '*.cpp' ! -name airconv_cli.cpp ! -path '*/darwin/*'; ls libs/DXBCParser/*.cpp src/winemetal/unix/{winemetal_unix,cache}.c; } |
-    xargs -P 8 -n 1 bash -c 'o=$tmp/$(echo "$0" | tr / _).o
+    xargs -P "${JOBS:-$(sysctl -n hw.logicalcpu)}" -n 1 bash -c 'o=$tmp/$(echo "$0" | tr / _).o
         case "$0" in *.c) clang $c -ObjC -c "$0" -o "$o" ;; libs/*) clang++ $c $cxx -fexceptions -frtti -c "$0" -o "$o" ;; *) clang++ $c $cxx -c "$0" -o "$o" ;; esac'
 libs=$(sed -n '/^llvm_deps/,/^\]/p' src/airconv/meson.build | grep -o '\-lLLVM[A-Za-z]*')
 clang++ -arch x86_64 -mmacosx-version-min=15.0 -dynamiclib -o "$tmp/winemetal.so" $(ls "$tmp"/*.o) -L"$llvm/lib" $libs -lm -lz -lcurses -lxml2 -lsqlite3 \

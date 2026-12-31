@@ -1,19 +1,27 @@
 #!/bin/bash
 # Fetches Bison, Wine and Proton sources into deps/ and configures Wine for bin/build-bridge.
 # Run bin/build-engine first: it supplies the Windows compiler. Skips finished steps.
+# bin/setup runs both at the same time and sets ARRACK_READY, so this waits for the compiler instead.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd); mkdir -p "$root/deps"; cd "$root/deps"
-[ -d "$root/engine/mingw/bin" ] || { echo "run bin/build-engine first" >&2; exit 1; }
+[ -n "${ARRACK_READY:-}" ] || [ -d "$root/engine/mingw/bin" ] || { echo "run bin/build-engine first" >&2; exit 1; }
+trap 'kill ${bison:-} 2>/dev/null || true' EXIT
 get() { # sha256 url
     local f=${2##*/}; [ -f "$f" ] || { curl -fsSL -o "$f.part" "$2"; mv "$f.part" "$f"; }
-    echo "$1  $f" | shasum -a 256 -c -
+    echo "$1  $f" | shasum -a 256 -c - || { rm -f "$f"; echo "checksum mismatch: $f, deleted it" >&2; return 1; }
 }
+get b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz & wine=$!
 get 9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2 https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz
-get b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f https://dl.winehq.org/wine/source/11.x/wine-11.23.tar.xz
+# Only make needs Bison, so it's built while Wine is configured. macOS checks every new program the first time it runs,
+# which makes configure slow. A --build that differs from --host makes it skip running its test programs.
 if [ ! -x bison/bin/bison ]; then
-    tar xf bison-3.8.2.tar.xz
-    ( cd bison-3.8.2 && ./configure --prefix="$root/deps/bison" --disable-nls && make -j8 && make install ) > bison.log 2>&1
+    (   rm -rf bison bison.part bison-3.8.2; tar xf bison-3.8.2.tar.xz; cd bison-3.8.2
+        cc="$(xcrun -f clang)" sdk="-isysroot $(xcrun --show-sdk-path)"
+        ./configure --build=x86_64-apple-darwin25 --host=x86_64-apple-darwin CC="$cc $sdk" CXX="$cc++ $sdk" --prefix="$root/deps/bison" --disable-nls
+        make -j"${JOBS:-$(sysctl -n hw.logicalcpu)}"; make install DESTDIR="$root/deps/bison.part"
+        mv "$root/deps/bison.part$root/deps/bison" "$root/deps/bison"; rm -rf "$root/deps/bison.part" ) > bison.log 2>&1 & bison=$!
 fi
+wait $wine
 if [ ! -d proton/lsteamclient ]; then
     git init -q proton
     ( cd proton; git remote add origin https://github.com/ValveSoftware/Proton 2>/dev/null || true
@@ -37,9 +45,12 @@ fi
 rsync -a lsteamclient/ wine/dlls/lsteamclient/
 # mingw goes last in PATH: it has its own clang.
 export PATH="$root/deps/bison/bin:$PATH:$root/engine/mingw/bin"
+until [ -d "$root/engine/mingw/bin" ]; do sleep 0.3; done
 mkdir -p wine-x64; cd wine-x64
-[ -f Makefile ] || ../wine/configure --enable-archs=i386,x86_64 --host=x86_64-apple-darwin --without-freetype --without-x \
+[ -f Makefile ] || ac_cv_prog_BISON=bison wine_cv_recent_bison=yes ../wine/configure --enable-archs=i386,x86_64 --host=x86_64-apple-darwin --without-freetype --without-x \
     --without-gstreamer --without-vulkan --without-gnutls --without-sdl --disable-tests \
     CC='/usr/bin/clang -arch x86_64' CXX='/usr/bin/clang++ -arch x86_64' > ../configure.log 2>&1
-make -j8 dlls/ntdll/ntdll.so > ../ntdll.log 2>&1
+[ -z "${bison:-}" ] || wait $bison || { echo "Bison didn't build, see deps/bison.log" >&2; exit 1; }
+bison=
+make -j"${JOBS:-$(sysctl -n hw.logicalcpu)}" dlls/ntdll/ntdll.so > ../ntdll.log 2>&1
 echo "==> ready for bin/build-bridge"

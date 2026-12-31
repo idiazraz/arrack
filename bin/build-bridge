@@ -7,7 +7,7 @@ export PATH="$root/deps/bison/bin:$PATH:$root/engine/mingw/bin"
 WORK="$root/deps/proton" TREE="$root/deps/lsteamclient" lsteamclient/fetch.sh
 rsync -a --checksum --delete deps/lsteamclient/ deps/wine/dlls/lsteamclient/
 cd deps/wine-x64
-d=dlls/lsteamclient src=../wine/dlls/lsteamclient jobs=${JOBS:-14}
+d=dlls/lsteamclient src=../wine/dlls/lsteamclient jobs=${JOBS:-$(sysctl -n hw.logicalcpu)}
 export d src
 export FLAGS="-arch x86_64 -mmacosx-version-min=15.0 -Werror=unguarded-availability-new -I$d -I$src -Iinclude -I../wine/include
   -D__WINESRC__ -DSTEAM_API_EXPORTS -Dprivate=public -Dprotected=public -DWINE_UNIX_LIB -fPIC -fasynchronous-unwind-tables -g -O2"

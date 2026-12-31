@@ -18,7 +18,7 @@ I just wanted to click **Play** without rebooting. Arrack brings **Install** and
 
 **Tested on one x86 Mac.** Ori and the Will of the Wisps averaged **63 fps** during 30 seconds of opening gameplay in DirectX 11. World of Tanks is playable, with uneven frame rates and occasional freezes. The Shadow of the Tomb Raider demo finished its benchmark at **about 60 fps** at 1920×1080 windowed on a Radeon RX 6800 XT. That took a [separate experimental DirectX 12 build](docs/dx12.md).
 
-[What works](#what-works) · [Screenshots](#screenshots) · [Check compatibility](docs/compatibility.md) · [Build from source](docs/install.md) · [Report a game result](https://github.com/idiazraz/arrack/issues/new?template=game-report.md)
+[What works](#what-works) · [Screenshots](#screenshots) · [Check compatibility](docs/compatibility.md) · [Install](#install) · [Report a game result](https://github.com/idiazraz/arrack/issues/new?template=game-report.md)
 
 <p align="center">
   <img src="docs/assets/how-it-works.svg" alt="Steam, then Arrack, then Wine, then DXMT, then your graphics card" width="100%">
@@ -42,6 +42,16 @@ I just wanted to click **Play** without rebooting. Arrack brings **Install** and
 <td align="center" width="25%"><a href="docs/patches.md"><b>The patches</b></a><br><br>Our fixes to<br>Wine and DXMT</td>
 </tr>
 </table>
+
+## Install
+
+Read the warning above first. Then open Terminal, paste this and press Return:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/idiazraz/arrack/main/install.sh | bash
+```
+
+It downloads the newest release, builds it and puts Arrack in `~/Applications`. Run it again to update. [More about installing](docs/install.md)
 
 ## What works
 

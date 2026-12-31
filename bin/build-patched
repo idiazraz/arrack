@@ -3,13 +3,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
-[ -f engine/run/lib/wine/i386-windows/lsteamclient.dll ] || { echo 'Finish the standard installation first.' >&2; exit 1; }
 rebuild=false
-if [ "${1:-}" = --rebuild ]; then
-    rebuild=true
-elif [ $# -gt 0 ]; then
-    echo "usage: bin/build-patched [--rebuild]" >&2; exit 2
-fi
+if [ "${1:-}" = --rebuild ]; then rebuild=true; shift; fi
+[ $# = 0 ] || { echo "usage: bin/build-patched [--rebuild]" >&2; exit 2; }
+# bin/setup runs this while it still makes the parts below, and sets ARRACK_READY to a file that appears once engine/run is
+# finished. It also adds the Steam bridge afterwards.
+ready=${ARRACK_READY:-}
+[ -n "$ready" ] || { [ -f engine/run/bin/wine ] && [ -f engine/run/lib/wine/i386-windows/lsteamclient.dll ]; } ||
+    { echo 'Finish the standard installation first.' >&2; exit 1; }
+for f in engine/{wine,dxmt,mingw} deps/wine-11.23.tar.xz deps/bison/bin/bison; do
+    [ -n "$ready" ] || [ -e $f ] || { echo "$f is missing: run bin/setup, or bin/build-engine and bin/setup-bridge-deps." >&2; exit 1; }
+done
+need() { local f; for f in "$@"; do until [ -e "$f" ]; do sleep 0.3; done; done; }
 if [ -e engine/patched ]; then
     if [ "$rebuild" = false ]; then
         echo 'Move the old engine/patched aside first (or pass --rebuild).' >&2; exit 1
@@ -18,27 +23,35 @@ if [ -e engine/patched ]; then
         echo 'engine/patched is in use; close running games first.' >&2; exit 1
     fi
 fi
-work=$(mktemp -d "$root/engine/phase1.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d "$root/engine/phase1.XXXXXX"); mkdir -p build deps
+trap 'kill $llvm $dx11 2>/dev/null || true; rm -rf "$work"' EXIT
+bin/build-dxmt-mac --fetch > build/llvm.log 2>&1 & llvm=$! # a big download, so start it now
+(   need engine/dxmt engine/mingw; bin/build-dx12 --dx11 "$work"
+    need deps/llvm-15.0.7 ${ready:+"$ready"}; bin/build-dxmt-mac "$work/dxmt" "$work/dx11/winemetal.so" ) > build/dx11.log 2>&1 & dx11=$!
 export PATH="$root/deps/bison/bin:$PATH:$root/engine/mingw/bin"
+need deps/wine-11.23.tar.xz engine/wine engine/mingw
 echo 'b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f  deps/wine-11.23.tar.xz' | shasum -a 256 -c -
 ft=freetype-2.15.0.tar.xz
-[ -f "deps/$ft" ] || curl -fsSL "https://download.savannah.gnu.org/releases/freetype/$ft" -o "deps/$ft"
-echo "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5  deps/$ft" | shasum -a 256 -c -
+[ -f "deps/$ft" ] || { curl -fsSL "https://download.savannah.gnu.org/releases/freetype/$ft" -o "deps/$ft.part"; mv "deps/$ft.part" "deps/$ft"; }
+echo "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5  deps/$ft" | shasum -a 256 -c - || { rm -f "deps/$ft"; echo "checksum mismatch: $ft, deleted it" >&2; exit 1; }
 tar xf "deps/$ft" -C "$work"
-export FREETYPE_CFLAGS="-I$work/freetype-2.15.0/include" FREETYPE_LIBS="-L$root/engine/run/lib -lfreetype"
+export FREETYPE_CFLAGS="-I$work/freetype-2.15.0/include" FREETYPE_LIBS="-L$work/lib -lfreetype"
+mkdir "$work/lib"; ln -s "$root/engine/wine/Wine Devel.app/Contents/Resources/wine/lib/"libfreetype*.dylib "$work/lib/"
 tar xf deps/wine-11.23.tar.xz -C "$work"
 (
     cd "$work/wine-11.23"
     for p in darwin-msync display-lock wow64-ss winemac-crossover capture-one-display direct-syscall winemac-lock-order winemac-alt-tab winemac-screen-size; do patch -p1 -F0 -f < "$root/patches/wine-11.23-$p.patch"; done
     mkdir ../obj; cd ../obj
     # FreeType is bundled with the engine, not installed in the system library path.
-    ac_cv_lib_soname_freetype='@loader_path/../../libfreetype.6.dylib' ../wine-11.23/configure --enable-archs=i386,x86_64 --host=x86_64-apple-darwin --without-x \
+    # Only make needs Bison, which may still be building.
+    ac_cv_prog_BISON=bison wine_cv_recent_bison=yes ac_cv_lib_soname_freetype='@loader_path/../../libfreetype.6.dylib' ../wine-11.23/configure --enable-archs=i386,x86_64 --host=x86_64-apple-darwin --without-x \
         --without-gstreamer --without-vulkan --without-gnutls --without-sdl --disable-tests \
         CC='/usr/bin/clang -arch x86_64' CXX='/usr/bin/clang++ -arch x86_64'
     grep -q '^#define SONAME_LIBFREETYPE "@loader_path/../../libfreetype.6.dylib"' include/config.h
-    make -j8 dlls/ntdll/ntdll.so server/wineserver dlls/win32u/win32u.so dlls/winemac.drv/winemac.so dlls/wow64cpu/x86_64-windows/wow64cpu.dll
+    need "$root/deps/bison/bin/bison"
+    make -j"${JOBS:-$(sysctl -n hw.logicalcpu)}" dlls/ntdll/ntdll.so server/wineserver dlls/win32u/win32u.so dlls/winemac.drv/winemac.so dlls/wow64cpu/x86_64-windows/wow64cpu.dll
 ) >build/patched-wine.log 2>&1
+[ -z "$ready" ] || need "$ready"
 make build/winbridge.dylib winsteam
 cp -cRH engine/run "$work/run"
 [ -d "$work/run" ] && [ ! -L "$work/run" ] || exit 1
@@ -48,7 +61,10 @@ for d in ntdll win32u; do cp "$work/obj/dlls/$d/$d.so" "$work/run/lib/wine/x86_6
 cp "$work/obj/dlls/winemac.drv/winemac.so" "$work/run/lib/wine/x86_64-unix/"
 cp "$work/obj/server/wineserver" "$work/run/bin/"
 cp "$work/obj/dlls/wow64cpu/x86_64-windows/wow64cpu.dll" "$work/run/lib/wine/x86_64-windows/"
-bin/build-dx12 --dx11 "$work"
+wait $llvm || { tail -3 build/llvm.log >&2; exit 1; }
+wait $dx11 || { tail -5 build/dx11.log >&2; exit 1; }
+cp "$work/dx11/"*.dll "$work/run/lib/wine/x86_64-windows/"
+cp "$work/dx11/winemetal.so" "$work/run/lib/wine/x86_64-unix/"
 if [ -e engine/patched ]; then
     rm -rf engine/patched.old
     mv engine/patched engine/patched.old

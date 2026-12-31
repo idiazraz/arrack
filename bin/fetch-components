@@ -10,13 +10,15 @@ components="\
 b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c $gh/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-macos-universal.tar.xz"
 if [ "${1:-}" = --list ]; then echo "$components"; exit 0; fi
 mkdir -p downloads
-while read -r sum url; do
-    f=downloads/${url##*/}
+get() { # sha256 url
+    local sum=$1 url=$2 f=downloads/${2##*/}
     if [ ! -f "$f" ]; then
         echo "==> $url"
-        curl -fL --retry 3 -o "$f.part" "$url"
+        curl -fsSL --retry 3 -o "$f.part" "$url"
         echo "$sum  $f.part" | shasum -a 256 -c - >/dev/null || { rm -f "$f.part"; echo "checksum mismatch: $f" >&2; exit 1; }
         mv "$f.part" "$f"
     fi
-    echo "$sum  $f" | shasum -a 256 -c -
-done <<< "$components"
+    echo "$sum  $f" | shasum -a 256 -c - || { rm -f "$f"; echo "checksum mismatch: $f, deleted it" >&2; return 1; }
+}
+pids=(); while read -r sum url; do get "$sum" "$url" & pids+=($!); done <<< "$components"
+for p in "${pids[@]}"; do wait "$p"; done

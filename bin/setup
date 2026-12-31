@@ -1,0 +1,104 @@
+#!/bin/bash
+# Builds everything and installs the app. Run it again to continue after a problem or to update.
+#   bin/setup [--no-app] [--tidy]
+# --no-app: only build.   --tidy: afterwards, delete what's only needed for building. Used by install.sh.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
+app=1 tidy=0
+for a in "$@"; do case "$a" in --no-app) app=0 ;; --tidy) tidy=1 ;; *) echo "usage: bin/setup [--no-app] [--tidy]" >&2; exit 2 ;; esac; done
+logs=$root/build/setup; mkdir -p "$logs" engine deps
+exe=$HOME/Applications/Arrack.app/Contents/MacOS/opener
+start=$SECONDS pids=()
+die() { printf '\nArrack: %s\n' "$*" >&2; exit 1; }
+took() { printf '%d:%02d' $(((SECONDS - $1) / 60)) $(((SECONDS - $1) % 60)); }
+say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
+closed() {
+    if pgrep -f "^$root/engine/" >/dev/null; then die "close your Windows games first, then run this again."; fi
+    if [ $app = 1 ] && pgrep -f "^$exe" >/dev/null; then die "quit the Arrack app first, then run this again."; fi
+}
+closed
+
+# Each job gets its own process group, so stopping this also stops what it started.
+stop() { local p; for p in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$p" 2>/dev/null || true; done; }
+trap stop EXIT; trap 'exit 130' INT TERM HUP
+job() { # name, command...
+    local n=$1; shift
+    set -m; "$@" > "$logs/$n.log" 2>&1 < /dev/null & pids+=($!); names+=("$n"); set +m
+}
+finish() { # waits for the jobs started since the last call, stops at the first failure
+    local t=$SECONDS left=${#pids[@]} i rc
+    while [ "$left" -gt 0 ]; do
+        for i in "${!pids[@]}"; do
+            kill -0 "${pids[$i]}" 2>/dev/null && continue
+            rc=0; wait "${pids[$i]}" || rc=$?
+            if [ $rc != 0 ]; then
+                printf '\n'; tail -15 "$logs/${names[$i]}.log" >&2
+                die "that step failed. The full log is $logs/${names[$i]}.log
+Run the same command again to continue. If it keeps failing, report it with the end of that log:
+https://github.com/idiazraz/arrack/issues"
+            fi
+            unset "pids[$i]" "names[$i]"; left=$((left - 1))
+        done
+        [ ! -t 1 ] || printf '\r    %s ' "$(took "$t")"
+        [ "$left" = 0 ] || sleep 1
+    done
+    [ ! -t 1 ] || printf '\r'
+    printf '    done in %s\n' "$(took "$t")"
+    pids=() names=()
+}
+names=()
+caffeinate -i -w $$ & disown
+
+say "Checking this Mac"
+make all > "$logs/make.log" 2>&1 || { tail -15 "$logs/make.log" >&2; die "Arrack's own parts didn't build. Full log: $logs/make.log"; }
+build/doctor || die "this Mac can't run Arrack, see FAIL above."
+
+# What each part was built from. Unchanged parts are kept.
+inputs() { git ls-files -s -- "$@" | shasum -a 256 | cut -d' ' -f1; }
+bridge_in="lsteamclient bin/setup-bridge-deps bin/build-bridge"
+engine_in="$bridge_in bin/fetch-components bin/build-engine bin/build-patched bin/build-dx12 bin/build-dxmt-mac patches src winsteam"
+bridge_now=$(inputs $bridge_in) engine_now=$(inputs $engine_in) parts_now=$(inputs bin/fetch-components)
+same() { [ "$(cat "$1" 2>/dev/null)" = "$2" ]; }
+
+if same engine/patched/.arrack-inputs "$engine_now" && [ -x engine/patched/bin/wine ]; then
+    say "The game engine is up to date"
+else
+    rm -rf engine/phase1.* engine/run.part engine/{wine,dxmt,mingw}.part
+    # Left over from an older version: other downloads or another bridge.
+    if [ -f build/setup/parts ] && ! same build/setup/parts "$parts_now"; then rm -rf engine/{wine,dxmt,mingw}; fi
+    if [ -f build/bridge/.arrack-inputs ] && ! same build/bridge/.arrack-inputs "$bridge_now"; then
+        rm -rf build/bridge deps/{wine,wine-x64,lsteamclient,proton,notproton}
+    fi
+    # Everything starts at once and waits for what it needs. Two big builds overlap, so each gets half of the processor.
+    cpus=$(sysctl -n hw.logicalcpu); export JOBS=${JOBS:-$((cpus > 3 ? cpus / 2 : 2))} ARRACK_READY=$logs/engine-ready
+    rm -f "$ARRACK_READY"
+    if [ -d deps/llvm-15.0.7 ] && [ -f deps/wine-11.23.tar.xz ]; then say "Building the game engine"
+    else say "Downloading about 1.1 GB and building the game engine. This takes a few minutes"; fi
+    job engine bash -c 'bin/build-engine && touch "$ARRACK_READY"'
+    same build/bridge/.arrack-inputs "$bridge_now" && [ -x deps/bison/bin/bison ] && [ -f deps/wine-11.23.tar.xz ] ||
+        job bridge bash -c 'bin/setup-bridge-deps && bin/build-bridge'
+    old=; [ ! -e engine/patched ] || old=--rebuild
+    job patched bin/build-patched $old
+    finish; echo "$parts_now" > build/setup/parts; echo "$bridge_now" > build/bridge/.arrack-inputs
+    for e in run patched; do cp -R build/bridge/*-* "engine/$e/lib/wine/"; done
+    for f in x86_64-windows/lsteamclient.dll i386-windows/lsteamclient.dll x86_64-unix/lsteamclient.so; do
+        [ -f "engine/patched/lib/wine/$f" ] || die "the Steam bridge is incomplete: $f"
+    done
+    engine/patched/bin/wine --version >/dev/null || die "the finished Wine doesn't start."
+    echo "$engine_now" > engine/patched/.arrack-inputs
+fi
+
+if [ $tidy = 1 ]; then
+    # The downloads and LLVM stay: a later update can use them again.
+    rm -rf engine/{wine,dxmt,mingw} deps/{wine,wine-x64,bison-3.8.2,lsteamclient,proton,notproton}
+fi
+if [ $app = 1 ]; then
+    say "Installing the app"
+    closed
+    job app bin/install-app; finish
+    open "$HOME/Applications/Arrack.app"
+fi
+say "Arrack is ready, in $(took "$start")"
+[ $app = 0 ] || echo "    It's in the Applications folder of your home folder. Close Steam if it's open, then press Play in Arrack."
+[ -x "$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steam_osx" ] ||
+    echo "    Steam isn't set up yet. Install it from https://store.steampowered.com/about and open it once."
