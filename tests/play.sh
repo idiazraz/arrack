@@ -6,7 +6,9 @@ t=$(mktemp -d "$PWD/build/play.XXXXXX") || exit 1; real="$HOME/Library/Applicati
 cp -cRH "${ARRACK_ENGINE:-$PWD/engine/run}" "$t/engine" || exit 1
 [ -d "$t/engine" ] && [ ! -L "$t/engine" ] || exit 1
 export ARRACK_ENGINE="$t/engine"
-cp build/winsteam/* "$ARRACK_ENGINE/lib/winsteam/" || exit 1
+new=(build/winsteam/*) # but keep Valve's steamclient files where bin/fetch-steamclient put them
+grep -q arrack_room "$ARRACK_ENGINE/lib/winsteam/steamclient64.dll" || new=(build/winsteam/*.exe)
+cp "${new[@]}" "$ARRACK_ENGINE/lib/winsteam/" || exit 1
 steam=$PWD/build/fakesteam id=480; [ "${1:-}" = --steam ] && steam=$real id=0
 tool="$PWD/addon/tools/arrack/./run"
 one() { # bits

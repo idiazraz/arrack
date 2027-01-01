@@ -1,0 +1,77 @@
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -2245,6 +2245,65 @@
+ 
+ 
+ /*************************************************************************
++ *		bridge_steamclient
++ *
++ * Games wrapped in Steam's copy protection check that the steamclient they loaded is Valve's own.
++ * Keep Valve's image, don't run any of it, and make its exports jump to lsteamclient, like Proton.
++ */
++static BOOL bridge_steamclient( LPCWSTR load_path, const UNICODE_STRING *nt_name, WINE_MODREF *wm )
++{
++#ifdef _WIN64
++    static const UNICODE_STRING path = RTL_CONSTANT_STRING( L"\\??\\C:\\Program Files (x86)\\Steam\\steamclient64.dll" );
++    static const BYTE jump[] = { 0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0 };  /* movabs $target,%rax; jmp *%rax */
++    static const SIZE_T target_pos = 2;
++#else
++    static const UNICODE_STRING path = RTL_CONSTANT_STRING( L"\\??\\C:\\Program Files (x86)\\Steam\\steamclient.dll" );
++    static const BYTE jump[] = { 0xb8, 0, 0, 0, 0, 0xff, 0xe0 };  /* movl $target,%eax; jmp *%eax */
++    static const SIZE_T target_pos = 1;
++#endif
++    UNICODE_STRING bridge_name = RTL_CONSTANT_STRING( L"lsteamclient.dll" );
++    char *base = wm->ldr.DllBase;
++    const IMAGE_EXPORT_DIRECTORY *exports;
++    const DWORD *names, *functions;
++    const WORD *ordinals;
++    ANSI_STRING str;
++    HMODULE bridge;
++    DWORD i, size, old;
++    void *target;
++
++    if (!RtlEqualUnicodeString( nt_name, &path, TRUE )) return FALSE;
++    if (!(exports = RtlImageDirectoryEntryToData( wm->ldr.DllBase, TRUE,
++                                                   IMAGE_DIRECTORY_ENTRY_EXPORT, &size ))) return FALSE;
++    names = (const DWORD *)(base + exports->AddressOfNames);
++    functions = (const DWORD *)(base + exports->AddressOfFunctions);
++    ordinals = (const WORD *)(base + exports->AddressOfNameOrdinals);
++
++    /* Arrack's own stand-in, used when Valve's file isn't there, already leads to lsteamclient */
++    for (i = 0; i < exports->NumberOfNames; i++)
++        if (!strcmp( base + names[i], "arrack_room" )) return FALSE;
++
++    if (LdrLoadDll( load_path, 0, &bridge_name, &bridge )) return FALSE;
++
++    for (i = 0; i < exports->NumberOfNames; i++)
++    {
++        char *func = base + functions[ordinals[i]];
++        void *addr = func;
++        SIZE_T len = sizeof(jump);
++
++        RtlInitAnsiString( &str, base + names[i] );
++        if (LdrGetProcedureAddress( bridge, &str, 0, &target )) continue;
++        if (NtProtectVirtualMemory( NtCurrentProcess(), &addr, &len, PAGE_EXECUTE_READWRITE, &old )) continue;
++        memcpy( func, jump, sizeof(jump) );
++        memcpy( func + target_pos, &target, sizeof(target) );
++        NtProtectVirtualMemory( NtCurrentProcess(), &addr, &len, old, &old );
++    }
++    wm->ldr.Flags &= ~LDR_DONT_RESOLVE_REFS;  /* never resolve them later either */
++    wm->ldr.EntryPoint = NULL;
++    return TRUE;
++}
++
++
++/*************************************************************************
+  *		build_module
+  *
+  * Build the module data for a mapped dll.
+@@ -2280,6 +2339,8 @@
+     wm->system = system;
+ 
+     update_load_config( *module );
++
++    if (!is_builtin && bridge_steamclient( load_path, nt_name, wm )) flags |= LDR_DONT_RESOLVE_REFS;
+ 
+     /* fixup imports */
+ 

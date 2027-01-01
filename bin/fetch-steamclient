@@ -1,0 +1,18 @@
+#!/bin/bash
+# Gets Valve's own Windows steamclient files from Valve, for games that check them, see docs/how-it-works.md.
+# Mac Steam doesn't ship them, Linux Steam does, for Proton.
+#   bin/fetch-steamclient [folder]    only for an engine with patches/wine-11.23-steamclient.patch
+set -euo pipefail
+cd "$(dirname "$0")/.."
+to=${1:-engine/patched/lib/winsteam} host=https://client-update.steamstatic.com
+[ -d "$to" ] || { echo "$to is missing: run bin/setup" >&2; exit 1; }
+t=$(mktemp -d "$to/valve.XXXXXX"); trap 'rm -rf "$t"' EXIT
+get() { curl -fsSL --retry 3 --connect-timeout 20 --max-time 600 -o "$1" "$2"; }
+get "$t/list" "$host/steam_client_ubuntu12"
+entry=$(awk '$1 == "\"bins_misc_ubuntu12\"" { on = 1 } on && $1 == "\"file\"" { f = $2 } on && $1 == "\"sha2\"" { print f, $2; exit }' "$t/list" | tr -d '"')
+file=${entry% *} sum=${entry#* }
+[[ $file =~ ^bins_misc_ubuntu12\.zip\.[0-9a-f]+$ && $sum =~ ^[0-9a-f]{64}$ ]] || { echo "Valve's list of files changed" >&2; exit 1; }
+get "$t/package" "$host/$file"
+echo "$sum  $t/package" | shasum -a 256 -c - >/dev/null || { echo "checksum mismatch: $file" >&2; exit 1; }
+unzip -qj "$t/package" steamclient.dll steamclient64.dll -d "$t"
+chmod 644 "$t"/*.dll; mv -f "$t"/steamclient{,64}.dll "$to/"

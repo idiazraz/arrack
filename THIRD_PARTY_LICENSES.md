@@ -19,7 +19,7 @@ This document tracks every upstream open-source component used, patched, or fetc
 
 ## Excluded / Never Bundled
 
-- **Steam client files & `steamclient.dylib`:** Owned by Valve; never copied into Arrack or modified on disk.
+- **Steam client files & `steamclient.dylib`:** Owned by Valve; not in this repository, never modified on disk. `bin/fetch-steamclient` downloads `steamclient.dll` and `steamclient64.dll` from Valve to your Mac during setup. Don't include them in binary releases.
 - **CrossOver proprietary app, Crossties, or artwork:** Never inspected, copied, or used.
 - **Apple D3DMetal (Game Porting Toolkit):** Proprietary Apple Silicon binary; never used or bundled by Arrack.
 - **Anti-cheat software or bypasses:** Arrack only detects anti-cheat directories to warn the player and never bypasses or modifies anti-cheat.

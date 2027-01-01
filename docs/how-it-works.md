@@ -9,12 +9,15 @@
 3. **`winsteam/`** has a small stand-in for Windows Steam, and runs games' install scripts.
 4. **`src/`** joins DXMT to Wine's windows, and adds the keyboard, sound and logging parts.
 5. **The Steam bridge**, `lsteamclient`, passes the game's Steam calls to the Mac client.
+   Games wrapped in Steam's copy protection also check that the `steamclient64.dll` they loaded is Valve's. As in Proton,
+   they get Valve's own file, from **`bin/fetch-steamclient`**, and a Wine patch sends its calls to the bridge. None of its
+   code runs, and the signed-in Mac client still decides whether you own the game.
 
 ## Tests
 
     make test test-addon test-keys test-bridge test-gpu test-setup test-play
 
-`make test-dx12` needs `bin/build-dx12` first. `make test-steam` needs Steam running and signed in. The other files in `tests/` each check one graphics bug and aren't in
+`ARRACK_ENGINE=$PWD/engine/patched make test-play` also covers the patched Wine. `make test-dx12` needs `bin/build-dx12` first. `make test-steam` needs Steam running and signed in. The other files in `tests/` each check one graphics bug and aren't in
 the Makefile yet.
 
 The banner is drawn by a program, [assets/banner.m](assets/banner.m).

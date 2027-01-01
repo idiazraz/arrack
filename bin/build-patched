@@ -40,7 +40,7 @@ mkdir "$work/lib"; ln -s "$root/engine/wine/Wine Devel.app/Contents/Resources/wi
 tar xf deps/wine-11.23.tar.xz -C "$work"
 (
     cd "$work/wine-11.23"
-    for p in darwin-msync display-lock wow64-ss winemac-crossover capture-one-display direct-syscall winemac-lock-order winemac-alt-tab winemac-screen-size winemac-pointer; do patch -p1 -F0 -f < "$root/patches/wine-11.23-$p.patch"; done
+    for p in darwin-msync display-lock wow64-ss winemac-crossover capture-one-display direct-syscall winemac-lock-order winemac-alt-tab winemac-screen-size winemac-pointer steamclient; do patch -p1 -F0 -f < "$root/patches/wine-11.23-$p.patch"; done
     mkdir ../obj; cd ../obj
     # FreeType is bundled with the engine, not installed in the system library path.
     # Only make needs Bison, which may still be building.
@@ -49,7 +49,7 @@ tar xf deps/wine-11.23.tar.xz -C "$work"
         CC='/usr/bin/clang -arch x86_64' CXX='/usr/bin/clang++ -arch x86_64'
     grep -q '^#define SONAME_LIBFREETYPE "@loader_path/../../libfreetype.6.dylib"' include/config.h
     need "$root/deps/bison/bin/bison"
-    make -j"${JOBS:-$(sysctl -n hw.logicalcpu)}" dlls/ntdll/ntdll.so server/wineserver dlls/win32u/win32u.so dlls/winemac.drv/winemac.so dlls/wow64cpu/x86_64-windows/wow64cpu.dll
+    make -j"${JOBS:-$(sysctl -n hw.logicalcpu)}" dlls/ntdll/ntdll.so server/wineserver dlls/win32u/win32u.so dlls/winemac.drv/winemac.so dlls/wow64cpu/x86_64-windows/wow64cpu.dll dlls/ntdll/{x86_64,i386}-windows/ntdll.dll
 ) >build/patched-wine.log 2>&1
 [ -z "$ready" ] || need "$ready"
 make build/winbridge.dylib winsteam
@@ -61,6 +61,9 @@ for d in ntdll win32u; do cp "$work/obj/dlls/$d/$d.so" "$work/run/lib/wine/x86_6
 cp "$work/obj/dlls/winemac.drv/winemac.so" "$work/run/lib/wine/x86_64-unix/"
 cp "$work/obj/server/wineserver" "$work/run/bin/"
 cp "$work/obj/dlls/wow64cpu/x86_64-windows/wow64cpu.dll" "$work/run/lib/wine/x86_64-windows/"
+for a in x86_64 i386; do llvm-strip --strip-debug -o "$work/run/lib/wine/$a-windows/ntdll.dll" "$work/obj/dlls/ntdll/$a-windows/ntdll.dll"; done
+# Without them, everything works except games with Steam's copy protection.
+bin/fetch-steamclient "$work/run/lib/winsteam" || echo "Valve's steamclient files are missing, run bin/fetch-steamclient to try again." >&2
 wait $llvm || { tail -3 build/llvm.log >&2; exit 1; }
 wait $dx11 || { tail -5 build/dx11.log >&2; exit 1; }
 cp "$work/dx11/"*.dll "$work/run/lib/wine/x86_64-windows/"
