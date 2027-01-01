@@ -80,10 +80,10 @@ def imports(path):
 
 
 def mentions(path):
-    """DirectX versions whose DLL name appears anywhere in the file: engines like Unity load them later."""
+    """Graphics DLL names appearing anywhere in the file: engines like Unity and Godot load them later."""
     found = []
     with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as d:
-        for api in ('DirectX 11', 'DirectX 9'):
+        for api in ('DirectX 11', 'DirectX 9', 'Vulkan'):
             name = APIS[api][0]
             for text in (name, name.replace('d3d', 'D3D')):
                 if d.find(text.encode()) >= 0 or d.find(text.encode('utf-16-le')) >= 0:
@@ -121,6 +121,9 @@ def game_apis(exe):
             apis = ordered([a for a in found if a.startswith('DirectX')])
             return apis, found[apis[0]]
         weak = weak or found
+    if 'Vulkan' in weak:
+        apis = ordered(weak)
+        return apis, weak[apis[0]]
     # Nothing certain. OpenGL alone says little, as many engines name it and still use DirectX.
     for path in files:
         apis = read(mentions, path)
@@ -273,6 +276,8 @@ def choose(apis, source, card, metal3, build, failed, allow12, have):
     if modern:
         if metal3 is False:
             return base, f'{facts}: DXMT needs Metal 3, which this card lacks, so the game may not start'
+        if 'Vulkan' in apis:
+            return base, f"{facts}: DXMT if DirectX, Wine's Vulkan if Vulkan"
         return base, f'{facts}: DXMT'
     if apis:
         return base, f"{facts}: Wine's own graphics"

@@ -49,6 +49,8 @@ assert apis(pe(tmp / 'd/g.exe', [], ['d3d12.dll'], wide=False, old=True)) == ['D
 pe(tmp / 'e/UnityPlayer.dll', ['opengl32.dll'], extra='d3d11.dll'.encode('utf-16-le'))
 assert sel.game_apis(pe(tmp / 'e/g.exe', ['UnityPlayer.dll'])) == (['DirectX 11'], 'UnityPlayer.dll')
 assert apis(pe(tmp / 'f/g.exe', ['opengl32.dll'])) == ['OpenGL']
+assert apis(pe(tmp / 'vk/g.exe', ['vulkan-1.dll'], extra=b'd3d11.dll')) == ['Vulkan']
+assert apis(pe(tmp / 'vk2/g.exe', extra=b'd3d11.dll\0vulkan-1.dll')) == ['DirectX 11', 'Vulkan']
 for bad in (b'', b'MZ', b'not a program' * 99, pe(tmp / 'x.exe', ['d3d11.dll']).read_bytes()[:0x500]):
     (tmp / 'bad.exe').write_bytes(bad); apis(tmp / 'bad.exe')
 
@@ -56,6 +58,7 @@ def pick(apis, metal3=True, failed={}, allow=False, have=('run', 'patched', 'dx1
     return sel.choose(apis, 'g.exe', 'AMD Navi21', metal3, build, failed, allow, lambda e: e in have)
 d12, d11, d9 = ['DirectX 12'], ['DirectX 11'], ['DirectX 9']
 assert pick(d11)[0] == 'patched' and 'DXMT' in pick(d11)[1]
+assert pick(['DirectX 11', 'Vulkan'])[0] == 'patched' and "Wine's Vulkan" in pick(['DirectX 11', 'Vulkan'])[1]
 assert pick(d11, have=('run',))[0] == 'run'
 assert 'needs Metal 3' in pick(d11, metal3=False)[1]
 assert pick(d9)[0] == 'patched' and "Wine's own" in pick(d9)[1]

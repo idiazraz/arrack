@@ -49,13 +49,17 @@ lacks "redacts username=" "$redacted" "bob_private"
 
 # 3. Crash report generation + automatic diagnosis + FPS summary
 cat > "$t/arrack.log" <<'LOG'
+arrack: graphics=run: AMD Navi21, DirectX 11 (from game.exe): DXMT
 arrack: engine=/Users/secretperson/Arrack/engine/patched
+LOG
+for i in $(seq 1 90); do echo "filler line $i" >> "$t/arrack.log"; done
+cat >> "$t/arrack.log" <<'LOG'
 Failed to load SteamAPI for 76561198012345678
 arrack: GPU error 2, passes that did not finish:
 RememberIPAddressForLobby
 LOG
 cat > "$t/arrack-fps.log" <<'FPS'
-1700000001 60.0 18.2 0
+1700000001 60.0 18.2 1
 1700000002 120.0 12.4 2
 FPS
 cat > "$t/settings" <<'SET'
@@ -65,8 +69,9 @@ SET
 
 rep=$("$here/bin/arrack-report" --appid 307780 --name "Test Game" --log "$t/arrack.log" --fps-log "$t/arrack-fps.log" --settings "$t/settings")
 has "report header" "$rep" "Arrack Privacy-Safe Diagnostic Report"
+has "report keeps graphics line past tail" "$rep" "Graphics: arrack: graphics=run:"
 has "report FPS avg" "$rep" "avg 90.0"
-has "report sound gaps" "$rep" "sound gaps 2"
+has "report sound gaps" "$rep" "sound gaps 3"
 has "report diagnoses SteamAPI" "$rep" "SteamAPI / DRM startup failure"
 has "report diagnoses GPU error" "$rep" "Metal / GPU command error or reset"
 has "report diagnoses Source lobby" "$rep" "Source engine lobby/map load exit"

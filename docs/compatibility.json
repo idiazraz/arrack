@@ -602,6 +602,51 @@
       "clean_exit": true,
       "error_highlights": [],
       "notes": "Private store session verified in DX11 (DXMT) on patched with Autosave off: loaded existing Cloud save cleanly, verified 3D city/store rendering and [TAB] Builder menu input, 0 sound gaps, 0 GPU resets, save files verified unchanged. Online co-op untested."
+    },
+    {
+      "appid": 5624840,
+      "name": "Drink the Ocean Demo",
+      "buildid": "27607941",
+      "status": "playable",
+      "verification": "gameplay",
+      "source": "user_report",
+      "issue": 1,
+      "hardware": {
+        "model": "iMac20,2",
+        "cpu": "Intel Core i9-10910",
+        "gpu": "AMD Radeon Pro 5700 XT (16 GB)",
+        "macos": "26.7.6 (25G5511c)"
+      },
+      "engine": "run",
+      "graphics_api": "Vulkan 1.2.323 (MoltenVK 1.4.0)",
+      "arrack_commit": "07da8aa",
+      "tested_at": "2027-01-01",
+      "uptime_s": null,
+      "fps_samples": 109,
+      "avg_fps": 59.9,
+      "min_fps": 58.0,
+      "max_fps": 60.5,
+      "worst_frame_ms": 36.3,
+      "sound_gaps": 25,
+      "cloud_downloaded": 0,
+      "cloud_uploaded": 0,
+      "cloud_unresolved": 0,
+      "cloud_persisted": 0,
+      "cloud_deleted": 0,
+      "cloud_conflicts": 0,
+      "steamuser_symlink": null,
+      "mic_guard_triggered": null,
+      "anti_cheat": [],
+      "gpu_resets_delta": 0,
+      "exit_code": 0,
+      "shutdown": "menu_quit",
+      "clean_exit": true,
+      "error_highlights": [
+        "MoltenVK pipeline cache write errors on first launch",
+        "SDR white level warning",
+        "primitive restart warning"
+      ],
+      "notes": "Reported by a user (issue #1), not tested by us. Opening beach only on iMac20,2 (i9-10910, Radeon Pro 5700 XT 16 GB, macOS 26.7.6): installed, played, quit, relaunched and resumed save (3.4 L, $0.03). Windowed 2560x1288, VSync on, Godot 4.7.2 Forward+ on Vulkan 1.2.323 via MoltenVK 1.4.0. Audio not monitored; first launch ~2 min; Steam Cloud unverified."
     }
   ]
 }

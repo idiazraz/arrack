@@ -29,3 +29,11 @@ Tested on one x86 Mac: **AMD Ryzen 9 5950X 16-Core Processor**, **AMD Radeon RX 
 | The Witcher 3: Wild Hunt Remastered | `292030` | Blocked | startup | DX12 / `dx12` | n/a | n/a | 8 retained | 0 | On the experimental DX12 engine witcher3.exe opens its window, then crashes reading address 0x60 right after asking for DX12 features DXMT doesn't offer. No game frame was drawn. The patched engine has no DX12. Story saves unchanged. |
 | TOXIKK | `324810` | Launched (no FPS log) | startup | DX11 (DXMT) / `patched` | n/a | 0 | none/n/a | 0 | Launched through Steam launch option dialog and ToxikkLauncher.exe, initialized DX11 (DXMT) feature level 11.0, and paused at UnSetup.exe /EULA (left unanswered for user review). 0 GPU resets. Rendering and gameplay untested. |
 | World of Tanks | `1407200` | Playable (issues) | gameplay | DX11 (DXMT) / `patched` | 58.9 (7279) | 0 | none/n/a | 6 | Live battles played through Steam at 2560x1440 borderless on a local build of the patched engine. The 10-minute session on 2026-12-31 averaged 58.9 FPS (median 47), menus and loading included, with no GPU reset. The log ended with a Metal error as the game closed, not yet explained. 6 process-matched GPU resets since 2026-12-27, the last on 2026-12-30, and 5 more matched by time only. |
+
+## Reported by users
+
+Not tested by us.
+
+| Game | AppID | Status | Check | API / Engine | Avg FPS (worst ms) | Gaps | Mac / GPU / macOS | Notes |
+|---|---:|---|---|---|---:|---:|---|---|
+| Drink the Ocean Demo | `5624840` | Playable (user report) | gameplay (opening) | Vulkan 1.2.323 (MoltenVK 1.4.0) / `run` | 59.9 (36.3) | 25 | iMac20,2, i9-10910, Radeon Pro 5700 XT 16 GB, macOS 26.7.6 | Issue #1, not tested by us. Installed, played opening beach, quit, relaunched and resumed save (3.4 L, $0.03), exit 0. Windowed 2560x1288, VSync on, Godot 4.7.2 Forward+. 25 sound gaps logged (audio not monitored). First launch ~2 min with MoltenVK pipeline cache write errors; SDR white level and primitive restart warnings. Steam Cloud unverified. |

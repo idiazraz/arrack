@@ -118,8 +118,7 @@ def summarize_fps(path: str):
                             fps_vals.append(fps)
                         if slow > worst_ms:
                             worst_ms = slow
-                        if gaps > sound_gaps:
-                            sound_gaps = gaps
+                        sound_gaps += gaps
                     except ValueError:
                         continue
     except OSError:
@@ -145,6 +144,20 @@ def read_tail(path: str, max_lines: int = 80) -> str:
         return "".join(lines[-max_lines:]).strip()
     except OSError:
         return ""
+
+
+def find_last_line(path: str, prefix: str) -> str:
+    if not path or not os.path.isfile(path):
+        return ""
+    found = ""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if prefix in line:
+                    found = line.strip()
+    except OSError:
+        return ""
+    return found
 
 
 def find_compat_dir(appid: str) -> str:
@@ -199,6 +212,7 @@ def main() -> int:
     settings_path = args.settings or (os.path.join(compat_dir, "settings") if compat_dir else None)
 
     game_log = read_tail(log_path, 80) if log_path else ""
+    graphics_line = find_last_line(log_path, "arrack: graphics=") if log_path else ""
     addon_log = read_tail(os.path.join(repo, "build", "addon.log"), 40)
     settings_text = read_tail(settings_path, 40) if settings_path else ""
     fps_summary = summarize_fps(fps_path)
@@ -219,6 +233,7 @@ def main() -> int:
         "game": {
             "appid": args.appid,
             "name": args.name,
+            "graphics": redact_text(graphics_line) or None,
             "settings": redact_text(settings_text),
             "fps": fps_summary,
         } if (args.appid or args.name or log_path) else None,
@@ -248,6 +263,8 @@ def main() -> int:
                 "",
                 f"## Game: {g.get('name') or 'Unknown'} ({g.get('appid') or 'standalone'})",
             ]
+            if g.get("graphics"):
+                lines.append(f"Graphics: {g['graphics']}")
             if g.get("fps"):
                 f = g["fps"]
                 if f.get("samples", 0) > 0:
