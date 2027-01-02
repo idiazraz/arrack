@@ -112,6 +112,17 @@ mod.upsert_db(db, md, {
 }, {"cpu": "TestCPU", "gpu": "TestGPU", "macos": "26"})
 text = md.read_text()
 assert "Demo" in text and "alice" not in text and "TestGPU" in text
+assert "## Reported by users" not in text
+report = {"appid": 550, "name": "Community", "source": "user_report", "issue": 1,
+          "status": "playable", "verification": "gameplay", "notes": "/Users/alice/foo",
+          "hardware": {"gpu": "OtherGPU", "macos": "26.7"}}
+mod.upsert_db(db, md, report)
+main, reports = md.read_text().split("## Reported by users")
+assert "**1 Windows games tested** · 0 with verified gameplay" in main
+assert "Demo" in main and "Community" not in main and "OtherGPU" not in main
+assert "Community" in reports and "OtherGPU, macOS 26.7" in reports and "alice" not in reports
+mod.upsert_db(db, md, {"appid": 550, "name": "Retested"})
+assert "Retested" in md.read_text() and "Community" in md.read_text()
 print("ok   test-game parsers, redaction, and markdown rendering")
 PY
 "$here/bin/test-game" --render-only --db "$here/docs/compatibility.json" --md "$t/live.md" >/dev/null

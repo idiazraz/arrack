@@ -32,8 +32,8 @@ Tested on one x86 Mac: **AMD Ryzen 9 5950X 16-Core Processor**, **AMD Radeon RX 
 
 ## Reported by users
 
-Not tested by us.
+These reports are excluded from the test counts above.
 
 | Game | AppID | Status | Check | API / Engine | Avg FPS (worst ms) | Gaps | Mac / GPU / macOS | Notes |
 |---|---:|---|---|---|---:|---:|---|---|
-| Drink the Ocean Demo | `5624840` | Playable (user report) | gameplay (opening) | Vulkan 1.2.323 (MoltenVK 1.4.0) / `run` | 59.9 (36.3) | 25 | iMac20,2, i9-10910, Radeon Pro 5700 XT 16 GB, macOS 26.7.6 | Issue #1, not tested by us. Installed, played opening beach, quit, relaunched and resumed save (3.4 L, $0.03), exit 0. Windowed 2560x1288, VSync on, Godot 4.7.2 Forward+. 25 sound gaps logged (audio not monitored). First launch ~2 min with MoltenVK pipeline cache write errors; SDR white level and primitive restart warnings. Steam Cloud unverified. |
+| Drink the Ocean Demo | `5624840` | Playable | gameplay | Vulkan 1.2.323 (MoltenVK 1.4.0) / `run` | 59.9 (36.3) | 25 | iMac20,2, Intel Core i9-10910, AMD Radeon Pro 5700 XT (16 GB), macOS 26.7.6 (25G5511c) | Reported by a user (issue #1), not tested by us. Opening beach only on iMac20,2 (i9-10910, Radeon Pro 5700 XT 16 GB, macOS 26.7.6): installed, played, quit, relaunched and resumed save (3.4 L, $0.03). Windowed 2560x1288, VSync on, Godot 4.7.2 Forward+ on Vulkan 1.2.323 via MoltenVK 1.4.0. Audio not monitored; first launch ~2 min; Steam Cloud unverified. |

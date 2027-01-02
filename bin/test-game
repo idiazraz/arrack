@@ -333,10 +333,14 @@ def get_arrack_steam_pid():
     return pid
 
 
+def is_user_report(game):
+    return game.get("source") == "user_report"
+
+
 def render_markdown(db):
     hw = db.get("hardware", {})
     games = sorted(db.get("games", []), key=lambda g: g.get("name", "").lower())
-    tested = [g for g in games if g.get("verification") in ("startup", "gameplay", "benchmark", "menu")]
+    tested = [g for g in games if not is_user_report(g) and g.get("verification") in ("startup", "gameplay", "benchmark", "menu")]
     gameplay = sum(g["verification"] == "gameplay" and g.get("status") in ("playable", "playable_with_issues") for g in tested)
     labels = {
         "menu": "Menu only",
@@ -364,6 +368,7 @@ def render_markdown(db):
         "| Game | AppID | Status | Check | API / Engine | Avg FPS (worst ms) | Gaps | Cloud | GPU resets | Notes |",
         "|---|---:|---|---|---|---:|---:|---|---:|---|",
     ]
+    reports = []
     for g in games:
         st = labels.get(g.get("status", ""), g.get("status", "unknown"))
         ver = g.get("verification", "startup")
@@ -371,11 +376,25 @@ def render_markdown(db):
         if g.get("avg_fps") is not None:
             fps = f"{g['avg_fps']:.1f}"
             if g.get("worst_frame_ms") is not None:
-                fps += f" ({g['worst_frame_ms']:.0f})"
+                precision = 1 if is_user_report(g) else 0
+                fps += f" ({g['worst_frame_ms']:.{precision}f})"
         else:
             fps = "n/a"
         gaps = g.get("sound_gaps")
         gaps_s = str(gaps) if gaps is not None else "n/a"
+        notes = redact(g.get("notes", "")).replace("|", "\\|")
+        ac = g.get("anti_cheat") or []
+        if ac:
+            notes = (notes + " " if notes else "") + f"Anti-cheat files: {', '.join(ac)}."
+        row = f"| {g.get('name', '?')} | `{g.get('appid', '?')}` | {st} | {ver} | {api_eng} | {fps} | {gaps_s} |"
+        if is_user_report(g):
+            mac = g.get("hardware") or {}
+            parts = [mac[k] for k in ("model", "cpu", "gpu") if mac.get(k)]
+            if mac.get("macos"):
+                parts.append(f"macOS {mac['macos']}")
+            hardware = redact(", ".join(parts) or "unknown").replace("|", "\\|")
+            reports.append(f"{row} {hardware} | {notes} |")
+            continue
         cdl = g.get("cloud_downloaded", 0) or 0
         cbad = g.get("cloud_unresolved", 0) or 0
         cconf = g.get("cloud_conflicts", 0) or 0
@@ -394,13 +413,15 @@ def render_markdown(db):
                     cloud_s += (", " if cloud_s else "") + f"{g[field]} {label}"
         cloud_s = cloud_s or "none/n/a"
         resets = g.get("gpu_resets_delta", 0)
-        notes = redact(g.get("notes", "")).replace("|", "\\|")
-        ac = g.get("anti_cheat") or []
-        if ac:
-            notes = (notes + " " if notes else "") + f"Anti-cheat files: {', '.join(ac)}."
-        lines.append(
-            f"| {g.get('name', '?')} | `{g.get('appid', '?')}` | {st} | {ver} | {api_eng} | {fps} | {gaps_s} | {cloud_s} | {resets} | {notes} |"
-        )
+        lines.append(f"{row} {cloud_s} | {resets} | {notes} |")
+    if reports:
+        lines.extend([
+            "", "## Reported by users", "",
+            "These reports are excluded from the test counts above.", "",
+            "| Game | AppID | Status | Check | API / Engine | Avg FPS (worst ms) | Gaps | Mac / GPU / macOS | Notes |",
+            "|---|---:|---|---|---|---:|---:|---|---|",
+            *reports,
+        ])
     lines.append("")
     return "\n".join(lines)
 
@@ -409,10 +430,16 @@ def upsert_db(db_path, md_path, entry, hw=None):
     if db_path.is_file():
         db = json.loads(db_path.read_text())
     else:
-        db = {"hardware": hw or {}, "games": []}
-    if hw:
+        db = {"hardware": {}, "games": []}
+    if hw and not is_user_report(entry):
         db["hardware"] = {k: hw[k] for k in ("cpu", "gpu", "macos") if k in hw}
-    games = [g for g in db.get("games", []) if g.get("appid") != entry["appid"]]
+
+    def key(game):
+        if is_user_report(game):
+            return game.get("appid"), "user_report", game.get("issue")
+        return game.get("appid"), "local"
+
+    games = [g for g in db.get("games", []) if key(g) != key(entry)]
     games.append(entry)
     games.sort(key=lambda g: g.get("appid", 0))
     db["games"] = games

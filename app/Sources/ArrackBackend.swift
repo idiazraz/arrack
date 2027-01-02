@@ -625,7 +625,7 @@ final class ArrackStore: ObservableObject {
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let db = try? JSONDecoder().decode(CompatDB.self, from: data) else { return [:] }
         var map: [Int: CompatDB.Entry] = [:]
-        for g in db.games { map[g.appid] = g }
+        for g in db.games where g.source != "user_report" { map[g.appid] = g }
         return map
     }
 

@@ -78,6 +78,7 @@ struct CompatDB: Decodable {
         let appid: Int
         let name: String
         let status: String
+        let source: String?
         let verification: String?
         let engine: String?
         let graphics_api: String?
